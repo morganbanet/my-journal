@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>My Journal</title>
+<style id="theme"></style>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { width: 360px; }
+  .mj .paper { min-height: 150px; padding: 22px 24px 18px; }
+  .mj .title { margin-bottom: 6px; }
+  .list { max-height: 320px; overflow-y: auto; margin: 0 -8px; padding: 0 8px; }
+  .list::-webkit-scrollbar { width: 6px; }
+  .list::-webkit-scrollbar-track { background: transparent; }
+  .list::-webkit-scrollbar-thumb { background: var(--rule); border-radius: 3px; }
+  .list::-webkit-scrollbar-thumb:hover { background: var(--pencil); }
+  .item { padding: 7px 4px 6px; border-bottom: 1px solid var(--rule); }
+  .item:last-child { border-bottom: 0; }
+  .item.here { background: var(--here); border-radius: 4px; }
+  .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who .site { color: var(--ink); font-size: 17px; }
+  .who .user { font-size: 14px; color: var(--pencil); margin-left: 6px; }
+  .acts { display: flex; gap: 14px; margin-top: 1px; }
+  .acts .link { font-size: 15px; }
+  .tag { font-size: 13px; color: var(--pencil); margin-left: 6px; }
+  .status { min-height: 20px; font-size: 14px; color: var(--pencil); margin: 8px 0 0; }
+  .foot { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--rule); }
+  .foot .small { margin: 4px 0 0 50px; }
+  .lockrow { display: flex; align-items: center; gap: 14px; margin: 4px 0 10px; }
+  .lockrow .text { margin: 0; }
+  .padlock { flex: none; width: 34px; height: 41px; color: var(--ink); opacity: .85; }
+  .unlock .search { margin-bottom: 2px; letter-spacing: .5px; }
+  .status.err { margin: 4px 0 4px; min-height: 18px; }
+  .lockbtn { position: absolute; top: 20px; right: 20px; display: flex; align-items: center; gap: 5px; cursor: pointer;
+    background: none; border: 1.2px solid transparent; border-radius: 4px; padding: 3px 8px; color: var(--red); font: inherit;
+    font-size: 15px; }
+  .lockbtn:hover { border-color: var(--rule); background: var(--here); }
+  .small-lock { width: 13px; height: 16px; color: var(--red); opacity: 1; }
+  .note { margin: 8px 0 0; text-align: center; }
+</style>
+</head>
+<body>
+<div id="root" class="mj classic"><div class="paper" id="paper"></div></div>
+<script src="theme.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

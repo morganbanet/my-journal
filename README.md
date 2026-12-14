@@ -1,0 +1,195 @@
+# My Journal
+
+A desktop journal for Windows that looks like a leather-bound book lying open on your screen.
+The window *is* the book: there's no frame or box around it. You see only worn leather, hand-torn
+parchment pages poking out unevenly at the edges and a frayed ribbon bookmark, all drawn with smooth,
+anti-aliased edges and text. Pages turn with a smooth 60fps animation.
+
+![The journal in the Classic theme](docs/screenshots/journal-classic.png)
+
+| Rustic | Café |
+| --- | --- |
+| ![Rustic theme](docs/screenshots/journal-rustic.png) | ![Café theme](docs/screenshots/journal-cafe.png) |
+
+| To-Do | Passwords |
+| --- | --- |
+| ![To-Do list](docs/screenshots/todo-classic.png) | ![Passwords](docs/screenshots/passwords-classic.png) |
+
+![Sticky notes, with two peeled off onto the desktop](docs/screenshots/notes-rustic.png)
+
+| Settings | Filling a login in the browser | The browser menu |
+| --- | --- | --- |
+| ![Settings](docs/screenshots/settings-classic.png) | ![The autofill card in each theme](docs/screenshots/browser-card.png) | ![The extension's menu](docs/screenshots/browser-menu.png) |
+
+*(Everything in these screenshots is made up.)*
+
+## Run it
+
+It needs Python 3 and PySide6 (Qt for Python). Install PySide6 once:
+
+```
+python -m pip install PySide6
+```
+
+Then double-click `journal.pyw`, or from a terminal:
+
+```
+python journal.pyw
+```
+
+## Installer (for sharing)
+
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.0.0.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+
+- It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
+- It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
+- The installed app keeps the journal in `%APPDATA%\My Journal\journal.dat`, encrypted to the user's Windows account, instead of in `data\` next to the program.
+- Installing a newer version over an old one keeps the journal. If the app is running, setup asks to close it first.
+- The installer isn't code-signed (that needs a paid certificate), so the first time someone runs it, Windows SmartScreen may say **"Windows protected your PC"**. They click **More info → Run anyway**.
+
+### Building it
+
+After changing the app, bump `APP_VERSION` near the top of `journal.pyw`. Then run:
+
+```
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+This needs PyInstaller (`python -m pip install pyinstaller`) and Inno Setup 6 (`winget install JRSoftware.InnoSetup`). The script draws the icon, packs the app with Python and Qt into `installer\build\dist`, and makes the setup file in `installer\Output`.
+
+### Moving your own journal into the installed app
+
+The script version keeps its journal in `data\journal.dat`, and the installed app uses `%APPDATA%\My Journal\journal.dat`. To carry your pages over, in the script version choose **Settings → export a backup**, then in the installed app choose **import a backup**. After switching, run only the installed app, because each copy points Start with Windows at itself.
+
+## Using the book
+
+- **Write**: click anywhere on a page and type. Your words go straight onto the ruled lines in handwriting. Each page is one day, and everything saves as you type.
+- **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
+- **Turn pages**: click the curled corner at the bottom of a page, or press Page Up / Page Down.
+- **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme) always takes you back to today's page, from anywhere in the book.
+- **Tabs**: the coloured tabs on the right side switch between **Journal**, **To-Do**, **Sticky Notes** and **Settings**.
+- **Move the book**: drag it by the leather cover. Right-click the cover for more options.
+- **Minimize / close**: the two small brass buttons in the top-right corner of the cover. Closing the book doesn't quit the app: it keeps running in the system tray (see below).
+
+### To-Do
+
+Type on the "add a task…" line and press Enter. Click a box to tick a task off, and it moves to the **Done** page with a line through it. Click a task's text to edit it, and use × to remove it.
+
+### Sticky notes
+
+On the Sticky Notes pages, click a coloured pad to stick a new note on your desktop. `Ctrl+N` also makes one.
+
+- Notes match the journal's theme: a crisp card held by a gold paper clip in Classic, a torn scrap of parchment held by a brass tack in Rustic, and a stitched card stuck down with washi tape in Café. They change when you switch theme.
+- Drag a note by its top bar and resize it from the bottom-right corner.
+- The buttons along the top: **+** makes a new note, the pin keeps a note above other windows, the coloured dots change its colour, **—** tucks it away and **×** deletes it.
+- Under **Your Notes**, **show all** and **hide all** put every note on your desktop or tuck them all away. **delete all** removes every note, including tucked-away ones, after asking you to confirm.
+- If notes are open when you close the book, they stay on your desktop. Click the book button on any note to open the journal again.
+
+### Passwords
+
+The **Passwords** tab keeps your logins: site, username, password, website and notes.
+
+- **The first time**, choose **set up Passwords** and type your journal's password (see **Your journal's password** below). If your journal hasn't got one yet, you choose it here.
+- **They're locked twice:** with your journal's password, and inside the journal's own encryption. Even on a PC that remembers your journal's password, opening Passwords means typing it.
+- **Locking:** Passwords lock again whenever you **close the book** (to the tray) or quit. **Minimizing doesn't lock them.** Opening the tab when they're locked asks for the password.
+- **+ add a login** starts a new one with a strong password already filled in. **search** filters by site, username or website.
+- **show** / **hide** reveals the password, **copy** puts it (or the username) on the clipboard for 30 seconds and then clears it, and keeps it out of Windows' clipboard history (Win+V) and cloud clipboard. **make a strong one** replaces it with a new random 20-character password, after asking.
+- Logins are part of your journal, so they're in **backups** and in the **folder you choose**, still locked with your journal's password. Logins set up with a separate Passwords password in an earlier version ask for that once, then switch to your journal's password.
+
+### Filling logins in your browser
+
+With My Journal's extension in Chrome (or Brave, Opera, Edge or another Chromium browser), signing in to a site you've saved a login for brings up a **My Journal** card in the middle of the page: **Fill in your login?** Click your username and it fills in the username and password. The card is drawn on the same note paper as the journal's own boxes, in whichever theme the journal is wearing (Classic's paper clip, Rustic's torn parchment and brass tack, the Café's washi tape).
+
+**Setting it up (once):** on the Passwords tab, choose **fill logins in your browser**. It copies `chrome://extensions` for you and opens the extension's folder. In the browser, paste that into the address bar, turn on **Developer mode** (top right), choose **Load unpacked** and pick that folder. It isn't on the Chrome Web Store, so it's added this way. Chrome may remind you that developer-mode extensions are on; that's expected.
+
+- **My Journal has to be running** (in the tray is fine). If it isn't, nothing shows.
+- **Locked?** The card says so and offers **Unlock**. My Journal then asks for your journal's password, and the card shows your logins. Unlocked from the browser while the book is closed, Passwords lock again after 5 minutes without a fill.
+- **Which logins:** the ones whose **website** is the site you're on, matched on the site's own domain (a login for mail.google.com is offered on accounts.google.com too, but not on google.com.evil.com). A login with no website is matched by its name if that's an address, like `github.com`. For shared hosting such as `someone.github.io`, only that exact address.
+- **Two-step sign-ins** (username, then password on the next page, like Amazon or Google): pick your login on the first page, and the password is filled in on the next. Saving works the same way: the username typed on the first page is kept with the login. A login saved without a username gets one the next time you sign in with it (the card offers **Update**).
+- It won't fill a password into a page that isn't secure (no https), except on your own PC (`localhost`). It doesn't offer anything on sign-up forms, and **not now** or **×** hides the card for that page.
+- **Saving new logins:** sign in somewhere with a login My Journal doesn't have, and once the sign-in works (the sign-in form goes away), the card asks **Save your login for example.com in My Journal?** **Save** adds it to Passwords, with the site, username, password and website. If Passwords is locked, My Journal asks for your journal's password first. If you sign in with a new password for a login you've saved, it offers to **Update** it instead.
+  - A sign-in that doesn't work (the form's still there, asking again) isn't offered.
+  - **not now** skips it this time. **never for this site** stops asking there, on all your PCs.
+  - While Passwords is locked, it only asks on sites you've no login for yet.
+  - What you typed stays in the browser's memory (never on disk) for up to 3 minutes, until it's saved or turned down.
+- **The toolbar button** (pin **My Journal autofill** from the puzzle-piece menu) opens a menu that starts **locked**: type your journal's password in it to see **all your logins**, with a search box. Nothing about them (not even the sites) shows before that. It then stays unlocked **until you close the browser**, or until you click **lock** at its top. The password itself isn't kept anywhere: My Journal gives the browser a random pass that lives only in its memory, and forgets it when you lock the menu, change your journal's password or quit My Journal. If Passwords was locked in My Journal, this unlocks it too. Each has **copy password** and **copy username** (cleared from the clipboard after 30 seconds, kept out of clipboard history), **open** for its website, and **fill** for the ones that fit the page you're on. It never shows passwords.
+- **Ask for my journal's password before every fill** (a switch at the bottom of that menu): with it on, My Journal asks for your journal's password each time it fills in a login or copies a password from the menu, even while Passwords is unlocked. Unlocking from the card counts for the fill right after it, and a two-step sign-in asks once for both pages. Turning it off asks for the password. It's a setting of each PC.
+- **Safety:** the site's address comes from the browser itself, not the page, so a page can't pretend to be another site. The card's buttons only respond to real clicks. The extension keeps nothing: it asks My Journal each time. While Passwords are locked, the extension can only learn *whether* you've a login for the site you're on, never which one.
+
+## System tray
+
+My Journal lives in the system tray (by the clock) and keeps running when you close the book.
+
+- Click the tray icon to open your journal.
+- Right-click it to make a new sticky note, **show all sticky notes**, **hide all sticky notes**, or quit.
+- To quit completely, choose **Quit My Journal** from the tray menu, or right-click the book.
+- Opening the app again while it's running just brings the book back up, so there's only ever one copy.
+- If you don't see the icon, Windows may have tucked it under the **^** arrow next to the clock. You can drag it out onto the taskbar to keep it in view.
+
+### Settings
+
+- **Theme**: *Classic* (the default: chestnut leather, neat cream pages), *Rustic* (worn leather, torn parchment) or *Café* (a kraft cover with a cloth spine and copper corners, pages held down with washi tape, a coffee cup on the title page and a tea-bag tag for a bookmark).
+- **Ruled lines** and **Margin line**: turn the lines on the pages on or off.
+- **Title page**: show or hide the "My Journal" page at the front. When it's hidden, page 1 sits on the left.
+- **Flip the book**: read it back to front. Today is page 1, and pages turn the other way: click the curled corner on the left page to go back to earlier days, and the corner on the right page to come forward again.
+- **Typing sounds**: keyboard sounds as you type in the journal, the to-do list and sticky notes. The app plays `.wav` files from a `sounds` folder next to `journal.pyw`: `key*.wav`, `space*.wav` and `enter*.wav` for typing, `page*.wav` for a page turn and `pop*.wav` for a sticky note. **This repository doesn't include any sounds**, so add your own (each kind can have several files, picked at random). Without them the app is silent.
+- **Page turn sound**: the sound of a real page turning, whenever a page turns.
+- **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.
+- **Sound volume**: drag the slider to set how loud the typing and page sounds are. You hear a key as you slide it.
+
+The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Its **Backups** section has **export a backup** and **import a backup** (see below).
+
+## Your data
+
+Everything (journal pages, to-dos, sticky notes and settings) is saved in `data/journal.dat` next to `journal.pyw`.
+To keep the data somewhere else, set the `JOURNAL_DATA` environment variable to a file path.
+
+### Encryption
+
+The journal file is encrypted with Windows' built-in Data Protection (DPAPI). Only your Windows account on this PC can open it, and you never have to type a password. Nothing extra needs installing.
+
+If you used an older version, your old unencrypted `data/journal.json` is encrypted into `journal.dat` the first time the new version saves, and the old file is overwritten and removed.
+
+Because the file is tied to your Windows account, copying `journal.dat` to another PC won't work, and neither will opening it after Windows is reinstalled. To use your journal on more than one PC, keep it in a folder you choose (below), or use a backup.
+
+### Your journal's password
+
+Your journal has one password, used for everything that asks for one: **Ask for a password**, keeping it in a folder you choose, and **Passwords**. You choose it the first time any of them needs it, and after that they all ask for the same one. It can't be recovered if you forget it.
+
+**To change it,** choose **change your journal's password** in Settings (it shows once your journal has a password). Type the current one and the new one twice. Everything that uses it switches to the new one: the journal on this PC, the copy in your folder, and Passwords.
+
+- If your journal is in a folder, the drive has to be plugged in to change it.
+- **On your other PCs**, the next time they look at the folder, they show the status *it opens with a new password now* and a link, **type the new password**. Until you do, anything written there is kept on that PC. A PC set to ask for the password at start-up takes the new password there.
+
+### Asking for a password
+
+In **Settings**, on the This Journal page, turn on **Ask for a password**. From then on, My Journal asks for the password every time it starts, including when it starts with Windows. **Quit** on that box closes the app.
+
+- **For a journal kept on this PC:** you type your journal's password (or choose one, if it hasn't got one yet). The journal file is then locked with it instead of your Windows account, so not even your own Windows sign-in opens it without the password. **It can't be recovered:** if you forget it, the journal can't be opened.
+- **For a journal kept in a folder:** you type the journal's own password to turn it on, and this PC stops remembering it. Other PCs aren't affected, and each one has its own setting.
+- **To turn it off,** type the password again. The journal then goes back to being locked to your Windows account, and opens without asking.
+
+**…and when you open the book** goes one step further: closing the book (or minimizing it) locks it again, and opening it from the tray asks for the password each time. With this on, the minimize button tucks the book into the tray instead of the taskbar, so it can't be reopened without the password. Turning it on when you haven't set a password yet asks you to choose one first. Turning off **Ask for a password** turns this off too.
+
+This only covers the book. Sticky notes stay on your desktop as they are, and **Show all sticky notes** in the tray still works without the password.
+
+### Keeping it in a folder you choose
+
+In **Settings → Where it's kept**, choose **keep it in a folder** and pick any folder, for example `E:\Journal` on an external drive.
+
+- **The first time**, you type your journal's password (or choose one, at least 6 characters, if it hasn't got one yet). The journal is saved in that folder as `journal.myjournal`, locked with AES-256 and that password, so My Journal on any PC can open it. **The password can't be recovered.**
+- **On another PC**, install My Journal, plug in the drive, and choose the same folder. It finds the journal there and asks for the password once. After that, that PC remembers it. What was in that PC's book before is kept as `before-switch-<date>.dat` in its data folder, just in case.
+- **Each PC keeps its own window position and Start with Windows setting.** Everything else is shared.
+- **If the drive is unplugged** while the app is running, or when it starts, you get a message and the page shows "not connected". You can keep writing: changes are saved on this PC and copied to the folder as soon as the drive is back.
+- **Changes from another PC** are picked up within a few seconds of the drive being plugged in.
+- **If both PCs changed it** (you wrote on this PC while the drive was away, and someone wrote on another PC meanwhile), the book takes the other PC's version. This PC's changes are saved next to the journal as `journal-changes-from-<pc>-<date>.myjournal`. To look at them, use **import a backup** with your journal's password. Importing replaces what's in the book.
+- **change folder** moves the journal to a new folder with the same password, and leaves the old copy where it was. **keep it on this PC only** goes back to the normal file locked to your Windows account, and leaves the folder's copy for you to delete.
+- This PC still keeps its own encrypted copy in the data folder as a fallback, so it works while the drive is away.
+
+### Backups
+
+In **Settings**, on the This Journal page:
+
+- **export a backup** saves everything into one `.myjournal` file, locked with a password you choose (at least 6 characters). The backup is encrypted with AES-256, so it's safe to keep on a USB stick or in cloud storage. **The password can't be recovered.** Without it, the backup can't be opened.
+- **import a backup** opens a `.myjournal` file with its password and replaces everything in your journal with it, after asking you to confirm. Your current journal is kept first as `data/before-import-<date>.dat`, just in case. The book's position on screen and the Start with Windows setting stay as they are on this PC.
+

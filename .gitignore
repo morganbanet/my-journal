@@ -1,0 +1,16 @@
+# your journal, logins and settings: never in the repository
+data/
+*.dat
+
+# sounds: add your own (see the README)
+sounds/
+
+# build output
+installer/build/
+installer/Output/
+__pycache__/
+*.pyc
+*.spec
+
+# private keys, if you ever make your own extension key
+*.pem

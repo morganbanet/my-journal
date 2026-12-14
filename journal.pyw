@@ -1,0 +1,5411 @@
+"""My Journal — a desktop journal shaped like a real leather-bound book lying open on your screen.
+
+The window *is* the book: no frame, no box, just the cover and pages with smooth,
+anti-aliased edges. Write straight onto the ruled pages, turn pages by clicking the
+curled corners, and use the tabs for the to-do list, sticky notes and settings.
+
+Needs PySide6:   python -m pip install PySide6
+Run it by double-clicking this file, or from a terminal:  python journal.pyw
+Everything is saved automatically to data/journal.json next to this file.
+"""
+import datetime as dt
+import json
+import math
+import os
+import random
+import sys
+import time
+import uuid
+import zlib
+import secrets
+import string
+import hashlib
+import hmac
+import base64
+import ctypes
+
+from PySide6.QtCore import QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
+                           QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
+                           QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence,
+                           QGuiApplication, QPalette, QIcon, QCursor)
+from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QPlainTextEdit, QMenu, QToolTip,
+                               QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog)
+try:
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+except ImportError:          # only used to keep to one copy of the app running
+    QLocalServer = QLocalSocket = None
+try:
+    from PySide6.QtMultimedia import QSoundEffect
+except ImportError:          # typing sounds are optional
+    QSoundEffect = None
+
+APP_VERSION = "1.0.0"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+FROZEN = getattr(sys, "frozen", False)                # running from the installed app, not the script
+RES_DIR = getattr(sys, "_MEIPASS", APP_DIR)           # where the sounds are packed
+if FROZEN:      # installed: keep the journal in your own user folder, not next to the program
+    _appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+    _home = os.path.join(_appdata, "My Journal")
+    _old_home = os.path.join(_appdata, "Deer Journal")    # where the short-lived "Deer Journal" builds kept it
+    if not os.environ.get("JOURNAL_DATA") and not os.path.exists(_home) and os.path.isdir(_old_home):
+        try:
+            os.replace(_old_home, _home)
+        except OSError:
+            _home = _old_home
+else:           # run as a script: keep it in data/ next to journal.pyw
+    _home = os.path.join(APP_DIR, "data")
+DATA_PATH = os.environ.get("JOURNAL_DATA") or os.path.join(_home, "journal.dat")
+# before it was encrypted, the journal was kept as plain JSON here; it's locked up and removed on first save
+LEGACY_PATH = None if (os.environ.get("JOURNAL_DATA") or FROZEN) else os.path.join(APP_DIR, "data", "journal.json")
+
+# ---------------------------------------------------------------- themes
+THEMES = {
+    "classic": dict(
+        name="Classic", blurb="chestnut leather, crisp cream pages",
+        leather="#5b2f22", leather_dark="#4a251b", leather_light="#6e3b2b", edge="#2c150e",
+        stitch="#c79a63", brass="#c9a46a",
+        paper="#fbf6e9", paper_light="#fffcf4", paper_shade="#d6c9ad", aged="#d2c4a5",
+        page_line="#c9bb9a", rule="#cbd8e6", margin="#eab0ab", ink="#25306a", pencil="#8c8270",
+        faint="#c4b9a3", red="#a8323a", ribbon="#9b1d2a", select="#f6e2a6",
+        tabs=("#6f8fb0", "#7d9f72", "#d3a03f", "#b0736c", "#9a7f9e"), torn=False, texture=0.25),
+    "rustic": dict(
+        name="Rustic", blurb="worn leather, torn parchment",
+        leather="#4a2b1c", leather_dark="#2f1b11", leather_light="#6b4431", edge="#1d0f09",
+        stitch="#b8935f", brass="#a3804a",
+        paper="#f3e8cb", paper_light="#f8f0dc", paper_shade="#c9b287", aged="#b08a50",
+        page_line="#a98a5a", rule="#d5c19a", margin="#c98f7a", ink="#2e1f12", pencil="#85704f",
+        faint="#b9a37d", red="#8c2d1f", ribbon="#7a2420", select="#e6d29a",
+        tabs=("#7a3426", "#56603a", "#9c6f2a", "#5e3f52", "#4a5a5e"), torn=True, texture=0.6),
+    "cafe": dict(
+        name="Café", blurb="kraft cover, washi tape, tea-tag bookmark",
+        style="cafe",
+        leather="#a8794c", leather_dark="#8c6238", leather_light="#c49a69", edge="#5a3b22",
+        spine="#3f2b22", stitch="#ead6b4", brass="#c27c4e",
+        paper="#fbf4e6", paper_light="#fffaf1", paper_shade="#dcc7a8", aged="#cdb08a",
+        page_line="#c9ae8a", rule="#e0cdb2", margin="#cf8f78", ink="#3b2a22", pencil="#8d7462",
+        faint="#c7b29b", red="#b4553f", ribbon="#7f9c76", select="#f1dfc4",
+        tabs=("#d08c6e", "#8ea77f", "#dcab55", "#ad8fb3", "#8fa3bf"), torn=False, texture=0.0),
+}
+
+SECTIONS = [("journal", "Journal"), ("todo", "To-Do"), ("notes", "Sticky Notes"), ("passwords", "Passwords"),
+            ("settings", "Settings")]
+
+NOTE_SIZE = (290, 263)                # the default size of a new sticky note
+OLD_NOTE_SIZES = ((250, 230), (310, 320))
+
+NOTE_COLORS = {
+    "Cream": "#f6ebcd",
+    "Rose": "#ecc5b8",
+    "Sage": "#cfd9b0",
+    "Blue": "#c8d6dc",
+    "Lavender": "#d8cfdc",
+    "Peach": "#f0cfa4",
+}
+
+class Autofill:
+    """Filling logins in the browser: the My Journal autofill extension talks to a small helper program
+    (autofill_host.py, my-journal-autofill.exe when installed), which talks to this app over a local pipe."""
+    HOST = "com.myjournal.autofill"
+    EXTENSION_ID = "pafdhmmohmjpkfbmonfjoakjpefjopdo"      # fixed by the "key" in the extension's manifest
+    # where Chrome, Edge and Chromium look for helper programs (Brave, Opera and Vivaldi use Chrome's)
+    REG_KEYS = [r"Software\Google\Chrome\NativeMessagingHosts",
+                r"Software\Chromium\NativeMessagingHosts",
+                r"Software\Microsoft\Edge\NativeMessagingHosts"]
+    available = sys.platform == "win32"
+    managed = available and not os.environ.get("JOURNAL_DATA")   # a test copy leaves the browsers alone
+
+    @staticmethod
+    def pipe_name():
+        if os.environ.get("MYJOURNAL_AUTOFILL_PIPE"):
+            return os.environ["MYJOURNAL_AUTOFILL_PIPE"]
+        import getpass
+        name = "MyJournalAutofill-" + getpass.getuser()
+        if os.environ.get("JOURNAL_DATA"):
+            name += "-" + hashlib.sha256(os.path.abspath(os.environ["JOURNAL_DATA"]).encode("utf-8")).hexdigest()[:10]
+        return name
+
+    @staticmethod
+    def extension_dir():
+        if FROZEN:
+            return os.path.join(os.path.dirname(sys.executable), "browser-extension")
+        return os.path.join(APP_DIR, "browser-extension")
+
+    @classmethod
+    def helper_command(cls, folder):
+        """The program the browser starts: the installed helper, or a little .bat running the script."""
+        if FROZEN:
+            return os.path.join(os.path.dirname(sys.executable), "my-journal-autofill.exe")
+        exe = os.path.join(os.path.dirname(sys.executable), "python.exe")   # a console one: it talks over stdio
+        if not os.path.exists(exe):
+            exe = sys.executable
+        bat = os.path.join(folder, "my-journal-autofill.bat")
+        write_file(bat, f'@echo off\r\n"{exe}" -u "{os.path.join(APP_DIR, "autofill_host.py")}" %*\r\n'.encode("utf-8"))
+        return bat
+
+    @classmethod
+    def register(cls, folder):
+        """Tell the browsers where the helper is. Done at every start, so it follows the app if it moves."""
+        if not cls.managed:
+            return False
+        try:
+            os.makedirs(folder, exist_ok=True)
+            manifest = os.path.join(folder, cls.HOST + ".json")
+            write_file(manifest, json.dumps({
+                "name": cls.HOST, "description": "My Journal autofill", "path": cls.helper_command(folder),
+                "type": "stdio", "allowed_origins": [f"chrome-extension://{cls.EXTENSION_ID}/"]}, indent=1).encode("utf-8"))
+            import winreg
+            for key in cls.REG_KEYS:
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + "\\" + cls.HOST) as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, manifest)
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def host_of(url):
+        from urllib.parse import urlsplit
+        u = (url or "").strip()
+        if u and "://" not in u:
+            u = "https://" + u
+        try:
+            h = (urlsplit(u).hostname or "").lower().rstrip(".")
+        except ValueError:
+            return ""
+        return h[4:] if h.startswith("www.") else h
+
+    @classmethod
+    def login_hosts(cls, login):
+        """The sites a login is for: its website, or its name if that's an address (e.g. "github.com")."""
+        out = set()
+        h = cls.host_of(login.get("url"))
+        if h:
+            out.add(h)
+        site = (login.get("site") or "").strip()
+        if not h and "." in site and " " not in site:
+            h = cls.host_of(site)
+            if h and "." in h:
+                out.add(h)
+        return out
+
+    # addresses where each subdomain belongs to someone different: those must match exactly
+    SHARED = ("github.io", "gitlab.io", "blogspot.com", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev",
+              "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net", "onrender.com",
+              "glitch.me", "neocities.org", "wordpress.com", "tumblr.com", "substack.com", "myshopify.com",
+              "s3.amazonaws.com", "workers.dev", "fly.dev", "repl.co", "ngrok.io", "ngrok-free.app")
+    TWO_PART = ("co", "com", "net", "org", "gov", "ac", "edu", "ltd", "plc", "me", "nhs", "sch", "nic")
+
+    @classmethod
+    def base(cls, host):
+        """The site's own domain: mail.google.com -> google.com, www.bbc.co.uk -> bbc.co.uk.
+        On shared hosting (someone.github.io) and for plain addresses (localhost, 10.0.0.1), the whole host."""
+        parts = host.split(".")
+        if len(parts) < 2 or host.replace(".", "").isdigit() or ":" in host or "[" in host:
+            return host
+        for shared in cls.SHARED:
+            if host == shared or host.endswith("." + shared):
+                return host
+        n = 3 if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in cls.TWO_PART else 2
+        return ".".join(parts[-n:])
+
+    @classmethod
+    def fits(cls, login, page_host):
+        return bool(page_host) and cls.base(page_host) in {cls.base(h) for h in cls.login_hosts(login)}
+
+    @staticmethod
+    def tag(host):
+        """A one-way code for a site, so locked logins can say "there's one for this site" without saying which."""
+        return hashlib.sha256(("my-journal-autofill:" + host).encode("utf-8")).hexdigest()[:20]
+
+
+class Autostart:
+    """Starting with Windows, through the per-user Run key in the registry (no admin rights needed)."""
+    KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    NAME = "MyJournal"
+    OLD_NAMES = ("DeerJournal",)        # what the short-lived "Deer Journal" builds called the entry
+    available = sys.platform == "win32"
+    # a copy pointed at other data (JOURNAL_DATA) leaves the real sign-in entry alone
+    managed = available and not os.environ.get("JOURNAL_DATA")
+
+    @staticmethod
+    def command():
+        if getattr(sys, "frozen", False):
+            return f'"{sys.executable}" --startup'
+        exe = sys.executable
+        pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")   # no console window
+        return f'"{pyw if os.path.exists(pyw) else exe}" "{os.path.abspath(__file__)}" --startup'
+
+    @classmethod
+    def apply(cls, on):
+        """Add, refresh or remove the entry. Returns False if Windows wouldn't let us."""
+        if not cls.managed:
+            return True
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, cls.KEY, 0, winreg.KEY_SET_VALUE) as k:
+                for old in cls.OLD_NAMES:
+                    try:
+                        winreg.DeleteValue(k, old)
+                    except FileNotFoundError:
+                        pass
+                if on:
+                    winreg.SetValueEx(k, cls.NAME, 0, winreg.REG_SZ, cls.command())
+                else:
+                    try:
+                        winreg.DeleteValue(k, cls.NAME)
+                    except FileNotFoundError:
+                        pass
+            return True
+        except OSError:
+            return False
+
+
+DEFAULT_SETTINGS = {"theme": "classic", "rules": True, "margin": True, "title_page": True, "newest_first": False,
+                    "typing_sounds": True, "page_sound": True, "volume": 0.6, "autostart": True, "ask_password": False,
+                    "ask_on_open": False}
+
+AA = (QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+      | QPainter.RenderHint.SmoothPixmapTransform)
+CENTER = int(Qt.AlignmentFlag.AlignCenter)
+
+
+# ---------------------------------------------------------------- small helpers
+def qc(c, a=255):
+    c = QColor(c)
+    c.setAlpha(max(0, min(255, int(a))))
+    return c
+
+
+def mix(a, b, t):
+    a, b = QColor(a), QColor(b)
+    t = max(0.0, min(1.0, t))
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t))
+
+
+def shade(c, f):
+    c = QColor(c)
+    return QColor(min(255, int(c.red() * f)), min(255, int(c.green() * f)), min(255, int(c.blue() * f)))
+
+
+def new_id():
+    return uuid.uuid4().hex[:10]
+
+
+def make_path(points):
+    path = QPainterPath(QPointF(*points[0]))
+    for x, y in points[1:]:
+        path.lineTo(x, y)
+    path.closeSubpath()
+    return path
+
+
+def wrap_text(fm, text, width):
+    lines = []
+    for para in text.split("\n"):
+        cur = ""
+        for word in para.split(" "):
+            trial = f"{cur} {word}" if cur else word
+            if not cur or fm.horizontalAdvance(trial) <= width:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = word
+        lines.append(cur)
+    return lines or [""]
+
+
+def rounded_path(x1, y1, x2, y2, r, step):
+    """Points (x, y, normal_x, normal_y) around a rounded rectangle, clockwise."""
+    out = []
+
+    def line(ax, ay, bx, by, nx, ny):
+        n = max(1, int(math.hypot(bx - ax, by - ay) / step))
+        for i in range(n):
+            t = i / n
+            out.append((ax + (bx - ax) * t, ay + (by - ay) * t, nx, ny))
+
+    def arc(cx, cy, a0):
+        n = max(2, int(r * math.pi / 2 / step))
+        for i in range(n):
+            a = math.radians(a0 + 90 * i / n)
+            out.append((cx + r * math.cos(a), cy + r * math.sin(a), math.cos(a), math.sin(a)))
+
+    line(x1 + r, y1, x2 - r, y1, 0, -1)
+    arc(x2 - r, y1 + r, -90)
+    line(x2, y1 + r, x2, y2 - r, 1, 0)
+    arc(x2 - r, y2 - r, 0)
+    line(x2 - r, y2, x1 + r, y2, 0, 1)
+    arc(x1 + r, y2 - r, 90)
+    line(x1, y2 - r, x1, y1 + r, -1, 0)
+    arc(x1 + r, y1 + r, 180)
+    return out
+
+
+class Wobble:
+    """A smooth, random wobble along an edge: hand-torn paper, worn leather."""
+
+    def __init__(self, rnd, amp, bumps=0, bump_amp=0.0):
+        self.terms = [(amp * a, rnd.uniform(0.6, 1.4) * f, rnd.uniform(0, 2 * math.pi))
+                      for a, f in ((.5, 1.3), (.3, 3.7), (.2, 8.9), (.15, 23.0), (.08, 51.0))]
+        self.bumps = [(rnd.random(), rnd.uniform(.012, .045), rnd.uniform(.45, 1) * bump_amp)
+                      for _ in range(bumps)]
+
+    def __call__(self, t):
+        v = sum(a * math.sin(2 * math.pi * f * t + p) for a, f, p in self.terms)
+        return v + sum(h * math.exp(-((t - c) / w) ** 2) for c, w, h in self.bumps)
+
+
+def note_tint(T, color):
+    """A sticky note's colour as it looks in a theme: aged in Rustic, softened in the Café."""
+    if T.torn:
+        if QColor(color) == QColor(NOTE_COLORS["Cream"]):
+            return QColor(T.paper)              # cream is the very paper the pages are made of
+        return mix(color, T.aged, .15)
+    if T.cafe:
+        return mix(color, T.paper, .2)
+    return QColor(color)
+
+
+def paint_washi_strip(p, cx, cy, tw, th, angle, col, dots, seed):
+    """A strip of patterned washi tape with torn, zig-zag ends."""
+    rnd = random.Random(seed)
+    p.save()
+    p.translate(cx, cy)
+    p.rotate(angle)
+    top = [(-tw / 2 + i * tw / 12, -th / 2 + rnd.uniform(-1, 1)) for i in range(13)]
+    rgt = [(tw / 2 + (1.6 if i % 2 else -1.4), -th / 2 + i * th / 6) for i in range(7)]
+    bot = [(tw / 2 - i * tw / 12, th / 2 + rnd.uniform(-1, 1)) for i in range(13)]
+    lft = [(-tw / 2 + (1.6 if i % 2 else -1.4), th / 2 - i * th / 6) for i in range(7)]
+    tape = make_path(top + rgt + bot + lft)
+    p.fillPath(tape.translated(0, 1.5), qc("#000000", 18))
+    p.fillPath(tape, qc(mix(col, QColor("#ffffff"), .35), 175))
+    p.setClipPath(tape)
+    p.setPen(Qt.PenStyle.NoPen)
+    if dots:
+        p.setBrush(qc("#ffffff", 150))
+        for i in range(-int(tw / 16) - 1, int(tw / 16) + 2):
+            for j in (-1, 1):
+                p.drawEllipse(QPointF(i * 8 + (4 if j > 0 else 0), j * th * .23), 1.8, 1.8)
+    else:
+        p.setPen(QPen(qc(shade(col, .8), 120), 4))
+        for i in range(-int(tw / 10) - 2, int(tw / 10) + 3):
+            p.drawLine(QPointF(i * 10 - 10, th), QPointF(i * 10 + 10, -th))
+    p.restore()
+
+
+def paint_tack(p, T, cx, cy, r=7.0):
+    """A brass thumbtack pressed into the paper."""
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(qc("#000000", 60))
+    p.drawEllipse(QPointF(cx + 2, cy + 3), r, r * .9)
+    g = QRadialGradient(QPointF(cx - r * .35, cy - r * .35), r * 1.3)
+    g.setColorAt(0, shade(T.brass, 1.6))
+    g.setColorAt(.5, shade(T.brass, 1.05))
+    g.setColorAt(1, shade(T.brass, .6))
+    p.setBrush(g)
+    p.setPen(QPen(shade(T.brass, .5), .8))
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(qc("#ffffff", 120))
+    p.drawEllipse(QPointF(cx - r * .3, cy - r * .35), r * .28, r * .2)
+
+
+class Theme:
+    def __init__(self, key):
+        d = THEMES[key]
+        self.key, self.name, self.blurb = key, d["name"], d["blurb"]
+        self.torn, self.texture = d["torn"], d["texture"]
+        self.style = d.get("style", "book")
+        self.cafe = self.style == "cafe"
+        for k, v in d.items():
+            if isinstance(v, str) and v.startswith("#"):
+                setattr(self, k, QColor(v))
+        self.tabs = [QColor(c) for c in d["tabs"]]
+        self.edge1 = mix(self.paper, self.aged, .28)
+
+
+# ---------------------------------------------------------------- storage
+# ---------------------------------------------------------------- keeping it private
+class BadPassword(Exception):
+    pass
+
+
+class Vault:
+    """Encryption, using what's built into Windows (no extra installs).
+
+    * The journal on disk is locked with Windows' Data Protection (DPAPI): only your Windows
+      account on this PC can open it, and you never have to type a password.
+    * Backups are locked with a password you choose (scrypt to turn it into a key, then AES-256-GCM),
+      so you can restore them on any PC, and nobody can read or quietly change them without it."""
+    LOCKED = b"MYJOURNAL-LOCKED\n"
+    BACKUP = b"MYJOURNAL-BACKUP\n"
+    ENTROPY = b"My Journal \xe2\x80\x94 private pages"    # never change: journals already saved need it
+    available = sys.platform == "win32"
+
+    # -- this PC, this Windows account
+    class _Blob(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_void_p)]
+
+    @classmethod
+    def _dpapi(cls, data, protect):
+        crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+        fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+        fn.argtypes = [ctypes.POINTER(cls._Blob), ctypes.c_wchar_p, ctypes.POINTER(cls._Blob),
+                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(cls._Blob)]
+        fn.restype = ctypes.c_int
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        src, ent = ctypes.create_string_buffer(data, len(data)), ctypes.create_string_buffer(cls.ENTROPY, len(cls.ENTROPY))
+        out = cls._Blob()
+        ok = fn(ctypes.byref(cls._Blob(len(data), ctypes.cast(src, ctypes.c_void_p))),
+                "My Journal" if protect else None,
+                ctypes.byref(cls._Blob(len(cls.ENTROPY), ctypes.cast(ent, ctypes.c_void_p))),
+                None, None, 0x1, ctypes.byref(out))            # 0x1: never show any Windows prompt
+        if not ok:
+            raise OSError(ctypes.GetLastError(), "Windows couldn't " + ("lock" if protect else "unlock") + " the journal")
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            kernel32.LocalFree(out.pbData)
+
+    @classmethod
+    def lock(cls, data):
+        if not cls.available:
+            return data
+        return cls.LOCKED + cls._dpapi(zlib.compress(data), True)
+
+    @classmethod
+    def unlock(cls, raw):
+        return zlib.decompress(cls._dpapi(raw[len(cls.LOCKED):], False))
+
+    # -- password-locked backups: AES-256-GCM through Windows' own crypto library (CNG)
+    class _AuthInfo(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint32), ("dwInfoVersion", ctypes.c_uint32),
+                    ("pbNonce", ctypes.c_void_p), ("cbNonce", ctypes.c_uint32),
+                    ("pbAuthData", ctypes.c_void_p), ("cbAuthData", ctypes.c_uint32),
+                    ("pbTag", ctypes.c_void_p), ("cbTag", ctypes.c_uint32),
+                    ("pbMacContext", ctypes.c_void_p), ("cbMacContext", ctypes.c_uint32),
+                    ("cbAAD", ctypes.c_uint32), ("cbData", ctypes.c_uint64), ("dwFlags", ctypes.c_uint32)]
+
+    @classmethod
+    def aes_gcm(cls, key, nonce, data, aad, tag=None):
+        """Encrypt (tag=None) -> (ciphertext, tag), or decrypt and check -> plaintext."""
+        bc = ctypes.windll.bcrypt
+        for name in ("BCryptOpenAlgorithmProvider", "BCryptSetProperty", "BCryptGenerateSymmetricKey",
+                     "BCryptEncrypt", "BCryptDecrypt", "BCryptDestroyKey", "BCryptCloseAlgorithmProvider"):
+            getattr(bc, name).restype = ctypes.c_uint32
+
+        def check(status):
+            if status == 0xC000A002:                     # STATUS_AUTH_TAG_MISMATCH
+                raise BadPassword()
+            if status:
+                raise OSError(status, f"Windows encryption failed (0x{status:08X})")
+
+        alg, key_h = ctypes.c_void_p(), ctypes.c_void_p()
+        check(bc.BCryptOpenAlgorithmProvider(ctypes.byref(alg), ctypes.c_wchar_p("AES"), None, 0))
+        try:
+            mode = ctypes.create_unicode_buffer("ChainingModeGCM")
+            check(bc.BCryptSetProperty(alg, ctypes.c_wchar_p("ChainingMode"), mode, ctypes.sizeof(mode), 0))
+            kb = ctypes.create_string_buffer(key, len(key))
+            check(bc.BCryptGenerateSymmetricKey(alg, ctypes.byref(key_h), None, 0, kb, len(key), 0))
+            try:
+                nb = ctypes.create_string_buffer(nonce, len(nonce))
+                ab = ctypes.create_string_buffer(aad, len(aad))
+                tb = ctypes.create_string_buffer(tag, 16) if tag else ctypes.create_string_buffer(16)
+                info = cls._AuthInfo()
+                info.cbSize, info.dwInfoVersion = ctypes.sizeof(info), 1
+                info.pbNonce, info.cbNonce = ctypes.cast(nb, ctypes.c_void_p), len(nonce)
+                info.pbAuthData, info.cbAuthData = ctypes.cast(ab, ctypes.c_void_p), len(aad)
+                info.pbTag, info.cbTag = ctypes.cast(tb, ctypes.c_void_p), 16
+                src = ctypes.create_string_buffer(data, max(1, len(data)))
+                dst = ctypes.create_string_buffer(max(1, len(data)))
+                done = ctypes.c_uint32()
+                fn = bc.BCryptDecrypt if tag else bc.BCryptEncrypt
+                check(fn(key_h, src, len(data), ctypes.byref(info), None, 0, dst, len(data), ctypes.byref(done), 0))
+                out = dst.raw[:done.value]
+                return out if tag else (out, tb.raw)
+            finally:
+                bc.BCryptDestroyKey(key_h)
+        finally:
+            bc.BCryptCloseAlgorithmProvider(alg, 0)
+
+    @staticmethod
+    def key_from(password, salt, n, r, p):
+        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=128 * 1024 * 1024, dklen=32)
+
+    KDF = {"kdf": "scrypt", "n": 2 ** 15, "r": 8, "p": 1}
+
+    @classmethod
+    def new_key(cls, password):
+        """A fresh salt, and the key your password makes with it."""
+        salt = secrets.token_bytes(16)
+        return cls.key_from(password, salt, cls.KDF["n"], cls.KDF["r"], cls.KDF["p"]), salt
+
+    @classmethod
+    def seal(cls, payload, key, salt, **label):
+        """Lock with a password's key. The salt goes on the label, so the password alone opens it anywhere."""
+        nonce = secrets.token_bytes(12)
+        head = {"app": "My Journal", "made": dt.datetime.now().isoformat(timespec="seconds"), **cls.KDF,
+                "cipher": "AES-256-GCM", "salt": base64.b64encode(salt).decode(),
+                "nonce": base64.b64encode(nonce).decode(), **label}
+        top = cls.BACKUP + json.dumps(head).encode() + b"\n"
+        body, tag = cls.aes_gcm(key, nonce, zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8")), top)
+        return top + body + tag
+
+    @classmethod
+    def seal_backup(cls, payload, password):
+        key, salt = cls.new_key(password)
+        return cls.seal(payload, key, salt)
+
+    @classmethod
+    def backup_info(cls, raw):
+        """The unencrypted label on a backup (when it was made), or None if it isn't one."""
+        if not raw.startswith(cls.BACKUP):
+            return None
+        try:
+            end = raw.index(b"\n", len(cls.BACKUP))
+            return json.loads(raw[len(cls.BACKUP):end])
+        except ValueError:
+            return None
+
+    @classmethod
+    def key_for(cls, raw, password):
+        head = cls.backup_info(raw)
+        return cls.key_from(password, base64.b64decode(head["salt"]), int(head["n"]), int(head["r"]), int(head["p"]))
+
+    @classmethod
+    def open_with_key(cls, raw, key):
+        head = cls.backup_info(raw)
+        if head is None:
+            raise ValueError("not a My Journal file")
+        end = raw.index(b"\n", len(cls.BACKUP)) + 1
+        top, body, tag = raw[:end], raw[end:-16], raw[-16:]
+        data = cls.aes_gcm(key, base64.b64decode(head["nonce"]), body, top, tag)   # raises BadPassword
+        return json.loads(zlib.decompress(data))
+
+    @classmethod
+    def open_backup(cls, raw, password):
+        return cls.open_with_key(raw, cls.key_for(raw, password))
+
+
+def wipe_file(path):
+    """Overwrite a file before removing it, so the old unencrypted copy doesn't linger."""
+    try:
+        n = os.path.getsize(path)
+        with open(path, "r+b") as f:
+            f.write(b"\0" * n)
+            f.flush()
+            os.fsync(f.fileno())
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_file(path, data):
+    """Write all at once: a half-written journal is never left behind, even if the power goes."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+SHARED_NAME = "journal.myjournal"        # the journal's file, in a folder you choose
+OLD_SHARED_NAMES = ("My Journal.myjournal",)     # what earlier builds called it: renamed when found
+LOCAL_KEYS = ("book_pos", "autostart", "seen_tray_hint", "ask_password", "ask_on_open", "autofill_ask")    # settings that belong to each PC, not the journal
+
+
+class Conflict(Exception):
+    pass
+
+
+class Place:
+    """The folder you chose to keep the journal in (on a USB drive, say), as this PC remembers it.
+
+    The journal there is locked with your password, so My Journal on any PC can open it. Each PC keeps
+    the key the password makes, locked to your Windows account, so you type the password once per PC."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.folder = self.key = self.salt = None
+        self.remember = True        # False: this PC asks for the password each time instead
+        try:
+            with open(cfg, "rb") as f:
+                raw = f.read()
+            d = json.loads(Vault.unlock(raw) if raw.startswith(Vault.LOCKED) else raw)
+            self.folder = d["folder"]
+            self.salt = base64.b64decode(d["salt"])
+            self.remember = "key" in d
+            self.key = base64.b64decode(d["key"]) if self.remember else None
+        except (OSError, ValueError, KeyError, TypeError, zlib.error):
+            self.folder = None
+
+    def __bool__(self):
+        return bool(self.folder)
+
+    @property
+    def path(self):
+        return os.path.join(self.folder, SHARED_NAME)
+
+    @staticmethod
+    def tidy(folder):
+        """Give a journal saved under an older name its current one."""
+        for old in OLD_SHARED_NAMES:
+            src, dst = os.path.join(folder, old), os.path.join(folder, SHARED_NAME)
+            if os.path.exists(src) and not os.path.exists(dst):
+                try:
+                    os.replace(src, dst)
+                except OSError:
+                    pass
+
+    def set(self, folder, key, salt, remember=True):
+        d = {"folder": folder, "salt": base64.b64encode(salt).decode()}
+        if remember:
+            d["key"] = base64.b64encode(key).decode()
+        write_file(self.cfg, Vault.lock(json.dumps(d).encode("utf-8")))
+        self.folder, self.key, self.salt, self.remember = folder, key, salt, remember
+
+    def clear(self):
+        try:
+            os.remove(self.cfg)
+        except FileNotFoundError:
+            pass
+        self.folder = self.key = self.salt = None
+        self.remember = True
+
+
+class Store:
+    def __init__(self, path, legacy=None):
+        self.path, self.legacy = path, legacy
+        self.recovery = None        # why the saved data had to be moved aside, if it did
+        self.journal = {}   # "YYYY-MM-DD" -> text
+        self.todos = []     # {id, text, done, created}
+        self.notes = []     # {id, text, color, x, y, w, h, visible, pinned}
+        self.vault = None   # saved logins: sealed with the Passwords password, base64
+        self.vault_sites = []   # Autofill.tag() of each login's site, for "there's a login here" while locked
+        self.settings = {}
+        self.recovered_from = None
+        # when it's kept in a folder you chose, this PC's file is a copy of it, which also holds
+        # anything written while that folder can't be reached (the drive's unplugged, say)
+        self.place = Place(os.path.join(os.path.dirname(os.path.abspath(path)), "location.dat"))
+        self.base_rev = None        # which save of the folder's journal this PC's copy is up to date with
+        self.dirty = False          # this PC has changes the folder hasn't got yet
+        self.synced = None          # a fingerprint of the journal as it was when last in step with the folder
+        self.offline = False        # the folder can't be reached
+        self.unreadable = False     # the folder's journal won't open with this PC's key
+        self.stamp = None           # (time, size) of the folder's file when we last read or wrote it
+        self.conflict = None        # this PC's changes, when the folder's journal also changed elsewhere
+        # "ask for a password each time": this PC's copy is locked with the password, not Windows,
+        # and the key only lives in memory once you've typed it
+        self.pw_key = self.pw_salt = None
+        self.locked_raw = None      # this PC's copy, waiting for the password
+        self.load()
+        self.fill_defaults()
+        if self.place and not self.needs_password:
+            self.pull()
+
+    @property
+    def needs_password(self):
+        return self.locked_raw is not None or bool(self.place) and self.place.key is None
+
+    def unlock(self, password):
+        """Open with the password typed at start-up. Returns why not, or None when it's open."""
+        raw = self.locked_raw
+        if raw is None:                                 # no copy on this PC: open the folder's
+            try:
+                with open(self.place.path, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                return "Your journal's folder isn't connected, and this PC has no copy of it yet."
+        try:
+            key = Vault.key_for(raw, password)
+            data = Vault.open_with_key(raw, key)
+        except BadPassword:
+            if self.locked_raw is not None and self.place:  # changed on another PC? try the folder's journal
+                try:
+                    with open(self.place.path, "rb") as f:
+                        shared = f.read()
+                    skey = Vault.key_for(shared, password)
+                    Vault.open_with_key(shared, skey)
+                except (OSError, BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                    return "That password doesn't open your journal."
+                self.place.set(self.place.folder, skey, base64.b64decode(Vault.backup_info(shared)["salt"]),
+                               remember=False)
+                self.locked_raw = None
+                return self.unlock(password)
+            return "That password doesn't open your journal."
+        except (ValueError, KeyError, TypeError, zlib.error):
+            return "Your journal's file is damaged."
+        head = Vault.backup_info(raw)
+        self.use(data)
+        self.fill_defaults()
+        if self.locked_raw is not None:
+            sync = data.get("sync") or {}
+            self.base_rev, self.dirty, self.synced = sync.get("rev"), bool(sync.get("dirty")), sync.get("synced")
+        else:
+            self.base_rev, self.dirty = head.get("rev"), False
+        self.pw_key, self.pw_salt = key, base64.b64decode(head["salt"])
+        self.settings["ask_password"] = True
+        self.locked_raw = None
+        if self.place:
+            self.place.key = key
+            self.pull()
+        return None
+
+    def password_matches(self, password, salt=None):
+        key = Vault.key_from(password, salt or self.pw_salt, Vault.KDF["n"], Vault.KDF["r"], Vault.KDF["p"])
+        return key if hmac.compare_digest(key, self.pw_key or self.place.key or b"") else None
+
+    def fill_defaults(self):
+        for k, v in DEFAULT_SETTINGS.items():
+            self.settings.setdefault(k, v)
+        if self.settings["theme"] not in THEMES:
+            self.settings["theme"] = "classic"
+
+    def load(self):
+        src = self.path
+        if not os.path.exists(src):
+            if not (self.legacy and os.path.exists(self.legacy)):
+                return
+            src = self.legacy                                   # the old, unencrypted journal
+        try:
+            with open(src, "rb") as f:
+                data = f.read()
+            if data.startswith(Vault.BACKUP) and Vault.backup_info(data):     # locked with your password
+                self.locked_raw = data
+                theme = Vault.backup_info(data).get("theme")
+                if theme in THEMES:
+                    self.settings["theme"] = theme       # so the password box matches your book
+                return
+            if data.startswith(Vault.LOCKED):
+                try:
+                    data = Vault.unlock(data)
+                except OSError:
+                    self.recovery = "locked"                    # locked by another Windows account or PC
+                    raise
+            raw = json.loads(data.decode("utf-8"))
+            sync = raw.get("sync") or {}
+            self.base_rev, self.dirty, self.synced = sync.get("rev"), bool(sync.get("dirty")), sync.get("synced")
+        except (OSError, ValueError, zlib.error, AttributeError):
+            backup = f"{src}.unreadable-{dt.datetime.now():%Y%m%d-%H%M%S}"
+            try:
+                os.replace(src, backup)
+                self.recovered_from = backup
+            except OSError:
+                pass
+            return
+        self.use(raw)
+
+    def use(self, raw):
+        """Take on saved (or imported) data, changing the dicts and lists in place."""
+        self.journal.clear()
+        self.journal.update(raw.get("journal", {}))
+        self.todos[:] = raw.get("todos", [])
+        self.notes[:] = raw.get("notes", [])
+        self.vault = raw.get("vault")       # saved logins, sealed with their own password (or None)
+        self.vault_sites = list(raw.get("vault_sites") or [])
+        for note in self.notes:                 # the old bright yellow is now a soft cream
+            if note.get("color", "").lower() == "#f4e3a0":
+                note["color"] = NOTE_COLORS["Cream"]
+            if (note.get("w"), note.get("h")) in OLD_NOTE_SIZES:  # never resized: use the new default
+                note["w"], note["h"] = NOTE_SIZE
+        self.settings.clear()
+        self.settings.update(raw.get("settings", {}))
+
+    def use_shared(self, raw):
+        """Take on the folder's journal, keeping the settings that belong to this PC."""
+        keep = {k: self.settings[k] for k in LOCAL_KEYS if k in self.settings}
+        self.use(raw)
+        self.fill_defaults()
+        self.settings.update(keep)
+
+    def payload(self):
+        out = {"version": 2, "journal": self.journal, "todos": self.todos,
+               "notes": self.notes, "settings": self.settings}
+        if self.vault:
+            out["vault"] = self.vault
+            if self.vault_sites:
+                out["vault_sites"] = self.vault_sites
+        return out
+
+    def fingerprint(self):
+        """What the folder's copy would hold (leaving out this PC's own settings), boiled down to a short code."""
+        out = dict(self.payload(), settings={k: v for k, v in self.settings.items() if k not in LOCAL_KEYS})
+        return hashlib.sha256(json.dumps(out, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def snapshot(self):
+        return json.loads(json.dumps(self.payload()))
+
+    def write_local(self, path=None):
+        out = self.payload()
+        if self.place and not path:
+            out = dict(out, sync={"rev": self.base_rev, "dirty": self.dirty, "synced": self.synced})
+        if self.pw_key:
+            data = Vault.seal(out, self.pw_key, self.pw_salt, theme=self.settings.get("theme"))
+        else:
+            data = Vault.lock(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+        write_file(path or self.path, data)
+
+    def save(self, path=None):
+        if self.locked_raw is not None:
+            return                          # never write over a journal that hasn't been opened
+        if path and os.path.abspath(path) != os.path.abspath(self.path):
+            self.write_local(path)                      # a safety copy
+            return
+        if not self.place:
+            self.write_local()
+            if self.legacy and Vault.available:
+                for old in (self.legacy, self.legacy + ".tmp"):   # the plain-text copy isn't needed any more
+                    if os.path.exists(old):
+                        wipe_file(old)
+            return
+        if not self.dirty and self.synced and self.fingerprint() == self.synced:
+            self.write_local()              # nothing new for the folder (a moved window, say)
+            return
+        self.dirty = True
+        self.write_local()                  # this PC's copy first, so nothing's lost if the folder's gone
+        if self.unreadable:
+            return
+        try:
+            self.push()
+        except Conflict:
+            self.pull()                     # it changed elsewhere: take that, keep ours aside
+        except OSError:
+            self.offline = True
+            return
+        self.write_local()
+
+    # -- the chosen folder
+    def check(self):
+        """How the folder's journal looks since we last saw it: 'offline', 'same' or 'changed'."""
+        try:
+            st = os.stat(self.place.path)
+        except FileNotFoundError:
+            return "changed" if os.path.isdir(self.place.folder) else "offline"
+        except OSError:
+            return "offline"
+        return "same" if (st.st_mtime_ns, st.st_size) == self.stamp and not self.offline else "changed"
+
+    def pull(self):
+        """Catch up with the folder's journal. True if what's in the book changed."""
+        Place.tidy(self.place.folder)
+        path = self.place.path
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            if not os.path.isdir(self.place.folder):
+                self.offline = True
+                return False
+            self.offline, self.stamp = False, None      # the file's gone but the folder's there: put it back
+            self.send()
+            return False
+        except OSError:
+            self.offline = True
+            return False
+        self.offline = False
+        self.stamp = (st.st_mtime_ns, st.st_size)
+        head = Vault.backup_info(raw) or {}
+        if head.get("rev") == self.base_rev:
+            self.unreadable = False
+            if self.dirty:                              # changes made while the folder was away
+                self.send()
+            return False
+        try:
+            data = Vault.open_with_key(raw, self.place.key)
+        except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+            self.unreadable = True                      # a new password, or a damaged file: leave it be
+            return False
+        self.unreadable = False
+        if self.dirty:
+            self.conflict = self.snapshot()
+        self.use_shared(data)
+        self.base_rev, self.dirty = head.get("rev"), False
+        self.synced = self.fingerprint()
+        self.write_local()
+        return True
+
+    def send(self):
+        try:
+            self.push()
+        except (OSError, Conflict):
+            self.offline = True
+            return
+        self.write_local()
+
+    def push(self):
+        """Save to the folder, unless its journal changed since we last saw it (raises Conflict)."""
+        path = self.place.path
+        try:
+            st = os.stat(path)
+            now = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            if not os.path.isdir(self.place.folder):
+                raise
+            now = None
+        if now is not None and now != self.stamp:
+            with open(path, "rb") as f:
+                head = Vault.backup_info(f.read(4096)) or {}
+            if head.get("rev") != self.base_rev:
+                raise Conflict()
+        rev = uuid.uuid4().hex
+        write_file(path, Vault.seal(self.payload(), self.place.key, self.place.salt,
+                                    rev=rev, by=os.environ.get("COMPUTERNAME", "")))
+        st = os.stat(path)
+        self.stamp, self.base_rev, self.dirty, self.offline = (st.st_mtime_ns, st.st_size), rev, False, False
+        self.synced = self.fingerprint()
+
+
+# ---------------------------------------------------------------- fonts
+class Fonts:
+    def __init__(self):
+        families = set(QFontDatabase.families())
+
+        def pick(*names):
+            return next((n for n in names if n in families), "")
+
+        hand = pick("Ink Free", "Segoe Print", "Comic Sans MS") or "sans-serif"
+        script = pick("Segoe Script", "Lucida Handwriting") or hand
+        serif = pick("Georgia", "Cambria", "Times New Roman") or "serif"
+        ui = pick("Segoe UI") or "sans-serif"
+
+        def F(family, size, bold=False, italic=False):
+            f = QFont(family)
+            f.setPointSizeF(size)
+            f.setBold(bold)
+            f.setItalic(italic)
+            f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+            f.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+            return f
+
+        self.hand = F(hand, 15)
+        self.hand_small = F(hand, 12)
+        self.mini = F(hand, 10.5)
+        self.note = F(hand, 14)
+        self.note_cafe = F(pick("Segoe Print", "Ink Free") or hand, 11.5)
+        self.script = F(script, 24)
+        self.title = F(script, 34)
+        self.stamp = F(script, 11, bold=True)
+        cafe = pick("Segoe Print", "Ink Free") or hand
+        self.cafe_head = F(cafe, 19, bold=True)
+        self.cafe_title = F(cafe, 28, bold=True)
+        self.serif_it = F(serif, 11, italic=True)
+        self.num = F(serif, 9, italic=True)
+        self.tab = F(serif, 10.5, bold=True)
+        self.emoji = F(pick("Segoe UI Emoji") or ui, 10.5)
+        self.ui = F(ui, 9)
+
+    def head(self, T):
+        return self.cafe_head if T.cafe else self.script
+
+    def big_title(self, T):
+        return self.cafe_title if T.cafe else self.title
+
+
+def measure_baseline(font, line_h):
+    """Where Qt puts the text baseline inside a fixed-height line (so ruled lines can match)."""
+    doc = QTextDocument()
+    doc.setDefaultFont(font)
+    doc.setDocumentMargin(0)
+    doc.setPlainText("x")
+    cur = QTextCursor(doc)
+    cur.select(QTextCursor.SelectionType.Document)
+    bf = QTextBlockFormat()
+    bf.setLineHeight(float(line_h), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+    cur.mergeBlockFormat(bf)
+    doc.documentLayout().blockBoundingRect(doc.firstBlock())
+    lay = doc.firstBlock().layout()
+    if lay.lineCount():
+        ln = lay.lineAt(0)
+        return lay.position().y() + ln.y() + ln.ascent()
+    return line_h * 0.8
+
+
+# ---------------------------------------------------------------- text you write on the page
+class LinedTextEdit(QTextEdit):
+    """A transparent text box whose lines sit exactly on the page's ruled lines."""
+
+    def __init__(self, page, text, on_change, hint=""):
+        super().__init__(page)
+        self.page, self.hint = page, hint
+        T = page.app.T
+        self.setAcceptRichText(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.viewport().setAutoFillBackground(False)
+        self.setStyleSheet(
+            f"QTextEdit {{ background: transparent; border: none; color: {T.ink.name()};"
+            f" selection-background-color: {T.select.name()}; selection-color: {T.ink.name()}; }}")
+        self.setFont(page.app.fonts.hand)
+        self.setCursorWidth(2)
+        doc = self.document()
+        self.blockSignals(True)
+        self.setPlainText(text)
+        doc.setDocumentMargin(0)
+        ff = doc.rootFrame().frameFormat()
+        ff.setLeftMargin(page.x0)
+        ff.setRightMargin(page.w - page.x1)
+        ff.setTopMargin(0)
+        ff.setBottomMargin(page.L * 2)
+        doc.rootFrame().setFrameFormat(ff)
+        cur = QTextCursor(doc)
+        cur.select(QTextCursor.SelectionType.Document)
+        bf = QTextBlockFormat()
+        bf.setLineHeight(float(page.L), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        cur.mergeBlockFormat(bf)
+        doc.clearUndoRedoStacks()
+        self.blockSignals(False)
+        self.textChanged.connect(lambda: on_change(self.toPlainText()))
+
+    def paintEvent(self, e):
+        pg = self.page
+        p = QPainter(self.viewport())
+        p.setRenderHints(AA)
+        off = self.verticalScrollBar().value()
+        if pg.app.settings["rules"]:
+            k = max(0, int(off // pg.L))
+            vh = self.viewport().height()
+            while True:
+                y = k * pg.L + pg.base + pg.rule_gap - off
+                if y > vh:
+                    break
+                pg.paint_rule(p, y)
+                k += 1
+        if self.hint and self.document().isEmpty():
+            p.setFont(pg.app.fonts.hand)
+            p.setPen(pg.app.T.faint)
+            p.drawText(QPointF(pg.x0, pg.base - off), self.hint)
+        p.end()
+        super().paintEvent(e)
+
+
+class PaperLineEdit(QLineEdit):
+    """A one-line, borderless text box written straight onto the paper."""
+
+    def __init__(self, parent, app, text="", placeholder="", font=None, on_escape=None, center=False):
+        super().__init__(parent)
+        T = app.T
+        font = font or app.fonts.hand
+        self.setFrame(False)
+        self.setFont(font)
+        self.setText(text)
+        self.setPlaceholderText(placeholder)
+        self.setStyleSheet(
+            f"QLineEdit {{ background: transparent; border: none; padding: 0; color: {T.ink.name()};"
+            f" selection-background-color: {T.select.name()}; selection-color: {T.ink.name()}; }}")
+        pal = self.palette()
+        pal.setColor(QPalette.ColorRole.PlaceholderText, T.faint)
+        self.setPalette(pal)
+        self.setTextMargins(0, 0, 0, 0)
+        if center:
+            self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.on_escape = on_escape
+        fm = QFontMetricsF(font)
+        self.asc = fm.ascent()
+        self.setFixedHeight(int(math.ceil(fm.height())) + 4)
+
+    def place(self, x, baseline, width):
+        self.setGeometry(int(x), int(round(baseline - self.asc - 2)), int(width), self.height())
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape and self.on_escape:
+            self.on_escape()
+            return
+        super().keyPressEvent(e)
+
+
+# ---------------------------------------------------------------- the curled page corner
+class DogEar:
+    SMALL, BIG = 22.0, 42.0
+
+    def __init__(self, page, direction):
+        self.page, self.direction = page, direction
+        self.size = self.SMALL
+        self.hot = False
+        self.anim = QVariantAnimation(page)
+        self.anim.setDuration(200)
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.anim.valueChanged.connect(self._grow)
+
+    def _grow(self, v):
+        self.size = float(v)
+        self.page.update()
+
+    def set_hot(self, hot):
+        if hot == self.hot:
+            return
+        self.hot = hot
+        self.anim.stop()
+        self.anim.setStartValue(self.size)
+        self.anim.setEndValue(self.BIG if hot else self.SMALL)
+        self.anim.start()
+
+    def contains(self, pos):
+        pg = self.page
+        cx = pg.w if pg.side == "right" else 0
+        u, v = abs(pos.x() - cx), pg.h - pos.y()
+        return v >= 0 and u + v < 54
+
+    def paint(self, p):
+        pg, T, s = self.page, self.page.app.T, self.size
+        right = pg.side == "right"
+        C = QPointF(pg.w if right else 0, pg.h)
+        ix = -1 if right else 1                         # pointing into the page
+        A = QPointF(C.x() + ix * s, C.y())             # where the fold meets the bottom edge
+        B = QPointF(C.x(), C.y() - s)                  # where the fold meets the outer edge
+        tip = QPointF(A.x(), B.y())                    # where the curled corner ends up
+        fold_ctrl = QPointF((A.x() + B.x()) / 2 - ix * s * .12, (A.y() + B.y()) / 2 + s * .12)
+        # the page underneath, showing where the corner lifted away
+        under = QPainterPath(A)
+        under.lineTo(C)
+        under.lineTo(B)
+        under.quadTo(fold_ctrl, A)
+        g = QLinearGradient(C, (A + B) / 2)
+        g.setColorAt(0, mix(T.paper, T.aged, .55))
+        g.setColorAt(1, mix(T.paper, T.aged, .35))
+        p.fillPath(under, g)
+        # the curled flap, with softly rounded edges and tip
+        r = s * .2
+        flap = QPainterPath(A)
+        flap.quadTo(QPointF(A.x() + ix * s * .1, (A.y() + tip.y()) / 2), QPointF(tip.x(), tip.y() + r))
+        flap.quadTo(tip, QPointF(tip.x() - ix * r, tip.y()))
+        flap.quadTo(QPointF((tip.x() + B.x()) / 2, tip.y() - s * .1), B)
+        flap.quadTo(fold_ctrl, A)
+        for i in range(8):                                         # soft shadow under the flap
+            d = .03 + i * .03
+            p.fillPath(flap.translated(ix * s * d * .6, -s * d), qc("#000000", 9 - i))
+        fg = QLinearGradient((A + B) / 2, tip)
+        fg.setColorAt(0, mix(T.paper, QColor("#ffffff"), .45))
+        fg.setColorAt(1, mix(T.paper, T.aged, .22))
+        p.fillPath(flap, fg)
+        p.setPen(QPen(qc(T.page_line, 150), .9))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(flap)
+
+
+# ---------------------------------------------------------------- what's on a page
+class Content:
+    lined = True
+    scrollbar = False           # draw a scroll bar down the page's outer edge when it scrolls
+
+    def __init__(self, page):
+        self.page, self.book, self.app = page, page.book, page.app
+        self.f, self.T = self.app.fonts, self.app.T
+        self.widgets = []
+        self.hover = None
+        self.scroll = 0.0
+        self.max_scroll = 0.0
+        self.bar_drag = None
+        self.bar_hover = False
+
+    def setup(self):
+        pass
+
+    def teardown(self):
+        for w in self.widgets:
+            w.hide()
+            w.deleteLater()
+        self.widgets = []
+
+    def items(self):
+        return []           # [(shape, key, action)]
+
+    def paint(self, p):
+        pass
+
+    def place(self):
+        pass
+
+    def focus(self):
+        pass
+
+    def hit(self, pos):
+        for shape, key, action in reversed(self.items()):
+            if shape.contains(pos):
+                return key, action
+        return None, None
+
+    # -- the scroll bar
+    def bar_shown(self):
+        return self.scrollbar and self.max_scroll > 0
+
+    def bar_track(self):
+        pg = self.page
+        x = pg.x1 + 13 if pg.side == "right" else pg.x0 - 30
+        return QRectF(x, pg.ty - 6, 6, pg.h - pg.ty - 22)
+
+    def bar_thumb(self):
+        tr = self.bar_track()
+        th = max(36.0, tr.height() * self.page.h / (self.page.h + self.max_scroll))
+        y = tr.top() + (tr.height() - th) * (self.scroll / self.max_scroll if self.max_scroll else 0)
+        return QRectF(tr.left(), y, tr.width(), th)
+
+    def set_scroll(self, v):
+        v = max(0.0, min(self.max_scroll, v))
+        if v != self.scroll:
+            self.scroll = v
+            self.place()
+            self.page.update()
+
+    def bar_drag_to(self, y):
+        tr, th = self.bar_track(), self.bar_thumb().height()
+        room = tr.height() - th
+        if room > 0:
+            self.set_scroll((y - self.bar_drag - tr.top()) / room * self.max_scroll)
+
+    def paint_scrollbar(self, p):
+        if not self.bar_shown():
+            return
+        T = self.T
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qc(T.ink, 22))
+        tr = self.bar_track()
+        p.drawRoundedRect(tr, 3, 3)
+        active = self.bar_drag is not None or self.bar_hover
+        p.setBrush(qc(T.ink, 150 if active else 95))
+        p.drawRoundedRect(self.bar_thumb(), 3, 3)
+
+    def press(self, e):
+        pos = e.position()
+        if self.bar_shown() and self.bar_track().adjusted(-7, 0, 7, 0).contains(pos):
+            thumb = self.bar_thumb()
+            if not thumb.adjusted(-7, 0, 7, 0).contains(pos):          # click the track: jump there
+                self.bar_drag = thumb.height() / 2
+                self.bar_drag_to(pos.y())
+            self.bar_drag = pos.y() - self.bar_thumb().top()
+            self.page.update()
+            return
+        _, action = self.hit(pos)
+        if action:
+            action()
+
+    def context(self, e):
+        pass
+
+    def release(self, e):
+        if self.bar_drag is not None:
+            self.bar_drag = None
+            self.page.update()
+
+    def move(self, e):
+        if self.bar_drag is not None:
+            if e.buttons() & Qt.MouseButton.LeftButton:
+                self.bar_drag_to(e.position().y())
+                return
+            self.bar_drag = None
+        over = self.bar_shown() and self.bar_track().adjusted(-7, 0, 7, 0).contains(e.position())
+        if over != self.bar_hover:
+            self.bar_hover = over
+            self.page.update()
+        if over:
+            self.page.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        key, _ = self.hit(e.position())
+        if key != self.hover:
+            self.hover = key
+            self.page.update()
+        self.page.setCursor(Qt.CursorShape.PointingHandCursor if key else Qt.CursorShape.ArrowCursor)
+
+    def leave(self):
+        if self.hover is not None or self.bar_hover:
+            self.hover = None
+            self.bar_hover = False
+            self.page.update()
+
+    def wheel(self, e):
+        if self.max_scroll <= 0:
+            return
+        self.set_scroll(self.scroll - e.angleDelta().y() / 120 * self.page.L * 2)
+
+
+class JournalContent(Content):
+    def __init__(self, page, date, page_no, turn):
+        super().__init__(page)
+        self.date, self.page_no, self.turn = date, page_no, turn
+        self.key = f"journal:{date.isoformat()}"
+        self.corner = None
+        self.edit = None
+
+    def setup(self):
+        pg, store, app = self.page, self.app.store.journal, self.app
+        key = self.date.isoformat()
+
+        def changed(txt):
+            if txt.strip():
+                store[key] = txt
+            else:
+                store.pop(key, None)
+            app.schedule_save()
+
+        hint = "Dear diary…" if self.date == dt.date.today() else ""
+        self.edit = LinedTextEdit(pg, store.get(key, ""), changed, hint)
+        self.edit.setGeometry(0, pg.ty, pg.w, pg.h - pg.ty - 46)
+        self.edit.show()
+        self.widgets.append(self.edit)
+        if self.turn:
+            self.corner = DogEar(pg, self.turn)
+
+    def paint(self, p):
+        pg, T, f, d = self.page, self.T, self.f, self.date
+        tw = pg.paint_header(p, f"{d:%A}", f"{d:%B} {d.day}, {d.year}")
+        if d == dt.date.today():
+            fm = QFontMetricsF(f.stamp)
+            sw, sh = fm.horizontalAdvance("today") + 18, fm.height() + 6
+            p.save()
+            p.translate(pg.x0 + tw + 20 + sw / 2, 20 + QFontMetricsF(f.head(T)).ascent() * .62)
+            p.rotate(-5)
+            p.setPen(QPen(T.red, 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            box = QRectF(-sw / 2, -sh / 2, sw, sh)
+            p.drawEllipse(box)
+            p.setFont(f.stamp)
+            p.drawText(box, CENTER, "today")
+            p.restore()
+        p.setFont(f.num)
+        p.setPen(T.pencil)
+        p.drawText(QRectF(0, pg.h - 32, pg.w, 20), CENTER, str(self.page_no))
+        if self.corner:
+            self.corner.paint(p)
+
+    def press(self, e):
+        if self.corner and self.corner.contains(e.position()):
+            self.book.flip(self.corner.direction)
+            return
+        self.focus()
+
+    def move(self, e):
+        hot = bool(self.corner and self.corner.contains(e.position()))
+        if self.corner:
+            self.corner.set_hot(hot)
+        self.page.setCursor(Qt.CursorShape.PointingHandCursor if hot else Qt.CursorShape.IBeamCursor)
+
+    def leave(self):
+        if self.corner:
+            self.corner.set_hot(False)
+
+    def focus(self):
+        self.edit.setFocus()
+        self.edit.moveCursor(QTextCursor.MoveOperation.End)
+
+
+class FlyleafContent(Content):
+    """The very first page: the book's title and who it belongs to."""
+    lined = False
+
+    def setup(self):
+        pg, app = self.page, self.app
+        self.cx = (pg.x0 + pg.x1) / 2
+        self.lw = 270
+        self.line_y = pg.h * .6 + 32 + pg.L
+        self.name = PaperLineEdit(pg, app, app.settings.get("owner", ""), "your name", center=True)
+        self.name.place(self.cx - self.lw / 2, self.line_y - 7, self.lw)
+        self.name.textChanged.connect(self._named)
+        self.name.show()
+        self.widgets.append(self.name)
+
+    def _named(self, txt):
+        self.app.settings["owner"] = txt.strip()
+        self.app.schedule_save()
+
+    def paint(self, p):
+        pg, T, f, cx = self.page, self.T, self.f, self.cx
+        start = self.book.start
+        y = pg.h * .22
+
+        def center(text, font, color, baseline):
+            p.setFont(font)
+            p.setPen(color)
+            p.drawText(QPointF(cx - QFontMetricsF(font).horizontalAdvance(text) / 2, baseline), text)
+
+        if T.cafe:
+            paint_cup(p, T, cx, y + 4)
+        else:
+            paint_flourish(p, T, cx, y - 8)
+        center("My Journal", f.big_title(T), T.ink, y + 78)
+        center(f"begun {start:%B} {start.day}, {start.year}", f.serif_it, T.pencil, y + 122)
+        fy = y + 150
+        p.setPen(QPen(T.faint, 1))
+        p.drawLine(QPointF(cx - 110, fy), QPointF(cx - 14, fy))
+        p.drawLine(QPointF(cx + 14, fy), QPointF(cx + 110, fy))
+        p.setBrush(T.faint)
+        p.drawPolygon(QPolygonF([QPointF(cx, fy - 4), QPointF(cx + 4, fy), QPointF(cx, fy + 4), QPointF(cx - 4, fy)]))
+        center("this journal belongs to", f.serif_it, T.pencil, pg.h * .6)
+        p.setPen(QPen(T.pencil, 1))
+        p.drawLine(QPointF(cx - self.lw / 2, self.line_y), QPointF(cx + self.lw / 2, self.line_y))
+
+    def focus(self):
+        self.name.setFocus()
+
+
+def paint_flourish(p, T, cx, cy):
+    """A small hand-drawn swash, mirrored either side of a dot."""
+    pen = QPen(T.pencil, 1.4)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for s in (1, -1):
+        path = QPainterPath(QPointF(cx + s * 9, cy))
+        path.cubicTo(QPointF(cx + s * 30, cy - 14), QPointF(cx + s * 46, cy + 12), QPointF(cx + s * 66, cy))
+        path.cubicTo(QPointF(cx + s * 74, cy - 5), QPointF(cx + s * 70, cy - 12), QPointF(cx + s * 63, cy - 8))
+        p.drawPath(path)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(T.pencil)
+    p.drawEllipse(QPointF(cx, cy), 3, 3)
+
+
+def paint_cup(p, T, cx, cy):
+    """A little hand-drawn coffee cup with steam curling up from it."""
+    pen = QPen(T.pencil, 1.6)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(qc(T.tabs[0], 70))
+    cup = QPainterPath(QPointF(cx - 20, cy - 8))
+    cup.lineTo(cx + 20, cy - 8)
+    cup.cubicTo(QPointF(cx + 19, cy + 10), QPointF(cx + 12, cy + 18), QPointF(cx, cy + 18))
+    cup.cubicTo(QPointF(cx - 12, cy + 18), QPointF(cx - 19, cy + 10), QPointF(cx - 20, cy - 8))
+    p.drawPath(cup)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    handle = QPainterPath(QPointF(cx + 19, cy - 3))
+    handle.cubicTo(QPointF(cx + 31, cy - 5), QPointF(cx + 31, cy + 9), QPointF(cx + 15, cy + 10))
+    p.drawPath(handle)
+    p.drawLine(QPointF(cx - 30, cy + 22), QPointF(cx + 30, cy + 22))          # saucer
+    p.setPen(QPen(T.faint, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    for dx in (-8, 0, 8):                                                     # steam
+        s = QPainterPath(QPointF(cx + dx, cy - 13))
+        s.cubicTo(QPointF(cx + dx - 6, cy - 19), QPointF(cx + dx + 6, cy - 25), QPointF(cx + dx, cy - 31))
+        p.drawPath(s)
+
+
+def paint_checkbox(p, T, rect, checked, seed):
+    rnd = random.Random(seed)
+    j = lambda: rnd.uniform(-.9, .9)
+    x, y, b = rect.x(), rect.y(), rect.width()
+    box = make_path([(x + j(), y + j()), (x + b + j(), y + j()), (x + b + j(), y + b + j()), (x + j(), y + b + j())])
+    pen = QPen(T.ink, 1.5)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if T.cafe:                                          # bullet-journal circles in the café
+        p.drawEllipse(QPointF(x + b / 2 + j() * .3, y + b / 2), b / 2 + .5, b / 2 + .5)
+    else:
+        p.drawPath(box)
+    if checked:
+        tick = QPainterPath(QPointF(x + b * .1, y + b * .5))
+        tick.quadTo(QPointF(x + b * .3, y + b * .66), QPointF(x + b * .42, y + b * .94))
+        tick.quadTo(QPointF(x + b * .62, y + b * .25), QPointF(x + b * 1.2, y - b * .3))
+        pen = QPen(T.red, 2.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawPath(tick)
+
+
+class TodoContent(Content):
+    key = "todo"
+
+    def setup(self):
+        pg, app, book = self.page, self.app, self.book
+        self.fm = QFontMetricsF(self.f.hand)
+        self.b = pg.L * .5
+        self.tx = pg.x0 + self.b + 14
+        self.tw = pg.x1 - self.tx - 24
+        app.store.todos[:] = [t for t in app.store.todos if t["text"].strip()]
+        self.rows, k = [], 0
+        for t in [t for t in app.store.todos if not t["done"]]:
+            lines = wrap_text(self.fm, t["text"], self.tw)
+            self.rows.append((t, k, lines))
+            k += len(lines)
+        self.new_k = k
+        self.editing = None
+        self.entry = PaperLineEdit(pg, app, book.new_task_draft, "add a task…")
+        self.entry.textChanged.connect(lambda s: setattr(book, "new_task_draft", s))
+        self.entry.returnPressed.connect(book.add_todo)
+        self.entry.show()
+        self.widgets.append(self.entry)
+        self.max_scroll = max(0.0, pg.rule_y(k + 2) - (pg.h - 30))
+        self.place()
+
+    def place(self):
+        pg = self.page
+        self.entry.place(self.tx, pg.baseline(self.new_k) - self.scroll, self.tw)
+        if self.editing:
+            ed, k = self.editing[1], self.editing[2]
+            ed.place(self.tx, pg.baseline(k) - self.scroll, self.tw)
+
+    def box_rect(self, k):
+        pg, b = self.page, self.b
+        return QRectF(pg.x0, pg.baseline(k) - b + 1 - self.scroll, b, b)
+
+    def items(self):
+        pg, out = self.page, []
+        for t, k, lines in self.rows:
+            top = pg.row_top(k) - self.scroll
+            out.append((QRectF(self.tx, top, self.tw, len(lines) * pg.L), ("text", t["id"]),
+                        lambda t=t, k=k: self.start_edit(t, k)))
+            out.append((self.box_rect(k).adjusted(-5, -5, 5, 5), ("box", t["id"]),
+                        lambda t=t: self.book.toggle_todo(t)))
+            out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]),
+                        lambda t=t: self.book.delete_todo(t)))
+        return out
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        pg.paint_header(p, "To-Do", "little things to get done", self.scroll)
+        pg.draw_rules(p, self.scroll)
+        hover_id = self.hover[1] if self.hover else None
+        for t, k, lines in self.rows:
+            paint_checkbox(p, T, self.box_rect(k), False, t["id"])
+            if self.editing and self.editing[0] is t:
+                continue
+            p.setFont(f.hand)
+            p.setPen(T.ink)
+            for j, line in enumerate(lines):
+                p.drawText(QPointF(self.tx, pg.baseline(k + j) - self.scroll), line)
+            if hover_id == t["id"]:
+                p.setPen(T.red if self.hover[0] == "del" else T.faint)
+                p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
+        p.setFont(f.hand)
+        p.setPen(T.pencil)
+        p.drawText(QPointF(pg.x0 + 1, pg.baseline(self.new_k) - self.scroll), "+")
+
+    def start_edit(self, t, k):
+        state = {"done": False}
+
+        def finish(keep=True):
+            if state["done"]:
+                return
+            state["done"] = True
+            if keep and ed.text().strip():
+                t["text"] = ed.text().strip()
+                self.app.schedule_save()
+            QTimer.singleShot(0, self.book.render_spread)
+
+        ed = PaperLineEdit(self.page, self.app, t["text"], on_escape=lambda: finish(False))
+        ed.editingFinished.connect(finish)
+        self.editing = (t, ed, k)
+        self.widgets.append(ed)
+        self.place()
+        ed.show()
+        ed.setFocus()
+        self.page.update()
+
+    def focus(self):
+        self.entry.setFocus()
+
+
+class DoneContent(Content):
+    def setup(self):
+        pg = self.page
+        self.fm = QFontMetricsF(self.f.hand)
+        self.b = pg.L * .5
+        self.tx = pg.x0 + self.b + 14
+        self.tw = pg.x1 - self.tx - 24
+        self.rows, k = [], 0
+        for t in [t for t in self.app.store.todos if t["done"]]:
+            lines = wrap_text(self.fm, t["text"], self.tw)
+            self.rows.append((t, k, lines))
+            k += len(lines)
+        self.end_k = k
+        self.max_scroll = max(0.0, pg.rule_y(k + 3) - (pg.h - 30))
+
+    def items(self):
+        pg, out = self.page, []
+        for t, k, lines in self.rows:
+            top = pg.row_top(k) - self.scroll
+            out.append((QRectF(pg.x0 - 5, pg.baseline(k) - self.b - 4 - self.scroll, self.b + 10, self.b + 10),
+                        ("box", t["id"]), lambda t=t: self.book.toggle_todo(t)))
+            out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]), lambda t=t: self.book.delete_todo(t)))
+        if self.rows:
+            fm = QFontMetricsF(self.f.hand_small)
+            y = pg.baseline(self.end_k + 1) - self.scroll
+            out.append((QRectF(pg.x0, y - fm.ascent(), fm.horizontalAdvance("clear crossed-off tasks"), fm.height()),
+                        ("clear", None), self.book.clear_done))
+        return out
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        pg.paint_header(p, "Done", "crossed off", self.scroll)
+        pg.draw_rules(p, self.scroll)
+        hover_id = self.hover[1] if self.hover else None
+        asc = self.fm.ascent()
+        for t, k, lines in self.rows:
+            paint_checkbox(p, T, QRectF(pg.x0, pg.baseline(k) - self.b + 1 - self.scroll, self.b, self.b), True, t["id"])
+            p.setFont(f.hand)
+            for j, line in enumerate(lines):
+                y = pg.baseline(k + j) - self.scroll
+                p.setPen(T.pencil)
+                p.drawText(QPointF(self.tx, y), line)
+                pen = QPen(qc(T.ink, 210), 1.6)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                w = self.fm.horizontalAdvance(line)
+                p.drawLine(QPointF(self.tx - 3, y - asc * .3 + 1), QPointF(self.tx + w + 4, y - asc * .34 - 1))
+            if hover_id == t["id"]:
+                p.setPen(T.red if self.hover[0] == "del" else T.faint)
+                p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
+        p.setFont(f.hand_small)
+        if self.rows:
+            p.setPen(shade(T.red, .8) if self.hover == ("clear", None) else T.red)
+            p.drawText(QPointF(pg.x0, pg.baseline(self.end_k + 1) - self.scroll), "clear crossed-off tasks")
+        else:
+            p.setPen(T.faint)
+            p.drawText(QPointF(pg.x0, pg.baseline(0)), "nothing crossed off yet")
+
+
+class PadsContent(Content):
+    def setup(self):
+        pg = self.page
+        cols, gap = 3, 26
+        size = min((pg.x1 - pg.x0 - gap * (cols - 1)) / cols, pg.h * .2)
+        y0 = pg.ty + 16
+        self.pads = []
+        for i, (name, col) in enumerate(NOTE_COLORS.items()):
+            r, c = divmod(i, cols)
+            self.pads.append((name, col, QRectF(pg.x0 + c * (size + gap), y0 + r * (size + gap + 8), size, size)))
+        bottom = self.pads[-1][2].bottom() + 14
+        self.tips_k = max(0, math.ceil((bottom - pg.ty) / pg.L))
+
+    def items(self):
+        return [(r, ("pad", name), lambda col=col: self.app.new_note(col)) for name, col, r in self.pads]
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        pg.paint_header(p, "Sticky Notes", "peel one off for your desktop")
+        pg.draw_rules(p, start_k=self.tips_k)
+        for name, col, r in self.pads:
+            col = note_tint(T, col)
+            lift = -3 if self.hover == ("pad", name) else 0
+            r = r.translated(0, lift)
+            for i in range(6):                                     # soft shadow
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qc("#000000", 12 - i * 1.5))
+                p.drawRoundedRect(r.adjusted(-i + 2, -i + 5 - lift, i + 4, i + 7 - lift), 3 + i, 3 + i)
+            for j in (3, 2, 1):                                    # the pad underneath
+                p.setBrush(shade(col, 1 - j * .045))
+                p.setPen(QPen(shade(col, .8), .8))
+                p.drawRect(r.translated(j * 2.5, j * 2.5))
+            g = QLinearGradient(r.topLeft(), r.bottomRight())
+            g.setColorAt(0, shade(col, 1.03))
+            g.setColorAt(1, shade(col, .95))
+            p.setBrush(g)
+            p.drawRect(r)
+            p.fillRect(QRectF(r.x(), r.y(), r.width(), r.height() * .15), shade(col, .93))
+            p.setFont(f.script)
+            p.setPen(shade(col, .55))
+            p.drawText(r.adjusted(0, 6, 0, 0), CENTER, "+")
+        tips = ["click a pad to stick a new note on your desktop",
+                "drag a note by its top bar, resize from the corner",
+                "the pin button keeps a note above other windows",
+                "the book button on a note opens this journal",
+                "Ctrl+N makes a new note any time"]
+        p.setFont(f.hand_small)
+        p.setPen(T.pencil)
+        for j, tip in enumerate(tips):
+            p.drawText(QPointF(pg.x0, pg.baseline(self.tips_k + j)), "• " + tip)
+
+
+class NoteListContent(Content):
+    scrollbar = True
+
+    def setup(self):
+        pg = self.page
+        notes = self.app.store.notes
+        cols, gap = 2, 24
+        mw = (pg.x1 - pg.x0 - gap) / cols
+        mh = mw * .62
+        y0 = pg.ty + 14
+        self.minis = []
+        for i, note in enumerate(notes):
+            r, c = divmod(i, cols)
+            self.minis.append((note, QRectF(pg.x0 + c * (mw + gap), y0 + r * (mh + 44), mw, mh)))
+        rows = math.ceil(len(notes) / cols)
+        self.link_k = max(0, math.ceil((y0 + rows * (mh + 44) - pg.ty) / pg.L)) if notes else 0
+        self.max_scroll = max(0.0, pg.rule_y(self.link_k + 2) - (pg.h - 30))
+        self.scroll = min(self.scroll, self.max_scroll)
+
+    def toggle(self, note):
+        if note.get("visible"):
+            self.app.hide_note(note)
+        else:
+            self.app.open_note(note)
+
+    def items(self):
+        out = [(r.translated(0, -self.scroll), ("note", n["id"]), lambda n=n: self.toggle(n)) for n, r in self.minis]
+        if self.minis:
+            fm = QFontMetricsF(self.f.hand_small)
+            y = self.page.baseline(self.link_k) - self.scroll - fm.ascent()
+            x0 = self.page.x0
+            out.append((QRectF(x0, y, fm.horizontalAdvance("show all"), fm.height()), ("all", 1), self.app.show_all_notes))
+            out.append((QRectF(x0 + 90, y, fm.horizontalAdvance("hide all"), fm.height()), ("all", 0),
+                        self.app.hide_all_notes))
+            out.append((QRectF(x0 + 180, y, fm.horizontalAdvance("delete all"), fm.height()), ("all", -1),
+                        self.app.delete_all_notes))
+        return out
+
+    def context(self, e):
+        key, _ = self.hit(e.position())
+        if not key or key[0] != "note":
+            return
+        note = next(n for n, _ in self.minis if n["id"] == key[1])
+        app = self.app
+        m = QMenu(self.page)
+        if note.get("visible"):
+            m.addAction("Bring to front", lambda: app.open_note(note))
+            m.addAction("Hide", lambda: app.hide_note(note))
+        else:
+            m.addAction("Show on desktop", lambda: app.open_note(note))
+        m.addSeparator()
+        m.addAction("Delete", lambda: app.delete_note(note))
+        m.exec(e.globalPosition().toPoint())
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        notes = self.app.store.notes
+        on = sum(1 for n in notes if n.get("visible"))
+        pg.paint_header(p, "Your Notes", f"{on} on your desktop" if notes else "", self.scroll)
+        if not notes:
+            pg.draw_rules(p)
+            p.setFont(f.hand)
+            p.setPen(T.faint)
+            p.drawText(QPointF(pg.x0, pg.baseline(0)), "no notes yet — click a pad on the left")
+            return
+        pg.draw_rules(p, self.scroll, start_k=self.link_k)
+        for note, r in self.minis:
+            r = r.translated(0, -self.scroll)
+            visible = note.get("visible")
+            col = note_tint(T, note["color"]) if visible else mix(note_tint(T, note["color"]), T.paper, .55)
+            if self.hover == ("note", note["id"]):
+                r = r.translated(0, -2)
+            for i in range(5):
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qc("#000000", 11 - i * 2))
+                p.drawRoundedRect(r.adjusted(-i + 2, -i + 4, i + 3, i + 6), 3 + i, 3 + i)
+            p.setBrush(col)
+            p.setPen(QPen(shade(col, .82), .8))
+            p.drawRect(r)
+            if T.torn:
+                paint_tack(p, T, r.center().x(), r.y() + 9, 5)
+            elif T.cafe:
+                paint_washi_strip(p, r.center().x(), r.y() + 1, 52, 14, -3, T.tabs[sum(map(ord, note["id"])) % 3],
+                                  ord(note["id"][-1]) % 2 == 0, ord(note["id"][0]))
+            else:
+                p.fillRect(QRectF(r.x(), r.y(), r.width(), r.height() * .14), shade(col, .93))
+            lines = [ln[:34] for ln in note["text"].strip().splitlines()][:3] or ["(empty)"]
+            p.setFont(f.mini)
+            p.setPen(T.ink if visible else T.pencil)
+            fm = QFontMetricsF(f.mini)
+            for j, ln in enumerate(lines):
+                p.drawText(QPointF(r.x() + 10, r.y() + r.height() * .14 + 6 + fm.ascent() + j * fm.lineSpacing()), ln)
+            p.setFont(f.num)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(r.x() + 2, r.bottom() + 20), "on your desktop" if visible else "tucked away  ·  click to show")
+        p.setFont(f.hand_small)
+        y = pg.baseline(self.link_k) - self.scroll
+        for text, x, key in (("show all", pg.x0, ("all", 1)), ("hide all", pg.x0 + 90, ("all", 0)),
+                             ("delete all", pg.x0 + 180, ("all", -1))):
+            p.setPen(shade(T.red, .75) if self.hover == key else T.red)
+            p.drawText(QPointF(x, y), text)
+
+
+def make_password(n=20):
+    """A strong random password: upper and lower case letters, digits and symbols."""
+    sets = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "!@#$%^&*-_=+?")
+    pool = "".join(sets)
+    while True:
+        pw = "".join(secrets.choice(pool) for _ in range(n))
+        if all(any(c in s for c in pw) for s in sets):
+            return pw
+
+
+def paint_padlock(p, T, cx, cy, s=1.0):
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    pen = QPen(shade(T.tabs[3], .7), 7 * s)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    p.setPen(pen)
+    path = QPainterPath(QPointF(cx - 17 * s, cy + 2 * s))
+    path.lineTo(cx - 17 * s, cy - 16 * s)
+    path.arcTo(QRectF(cx - 17 * s, cy - 34 * s, 34 * s, 36 * s), 180, -180)
+    path.lineTo(cx + 17 * s, cy + 2 * s)
+    p.drawPath(path)
+    body = QRectF(cx - 28 * s, cy - 2 * s, 56 * s, 46 * s)
+    g = QLinearGradient(body.topLeft(), body.bottomLeft())
+    g.setColorAt(0, T.tabs[3])
+    g.setColorAt(1, shade(T.tabs[3], .78))
+    p.setPen(QPen(shade(T.tabs[3], .6), 1.4))
+    p.setBrush(g)
+    p.drawRoundedRect(body, 7 * s, 7 * s)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(shade(T.tabs[3], .45))
+    p.drawEllipse(QPointF(cx, cy + 16 * s), 5.5 * s, 5.5 * s)
+    p.drawRoundedRect(QRectF(cx - 2.5 * s, cy + 17 * s, 5 * s, 13 * s), 2 * s, 2 * s)
+
+
+class PasswordListContent(Content):
+    """The left page of Passwords: search, add, and every saved login."""
+    scrollbar = True
+    LIST_K = 2
+
+    def setup(self):
+        app, pg = self.app, self.page
+        self.search = None
+        if app.vault is not None:
+            self.search = PaperLineEdit(pg, app, self.book.vault_search, "search…")
+            self.search.textChanged.connect(self.searched)
+            self.search.show()
+            self.widgets.append(self.search)
+        self.rebuild()
+
+    def searched(self, text):
+        self.book.vault_search = text
+        self.rebuild()
+        self.page.update()
+
+    def rebuild(self):
+        pg, app = self.page, self.app
+        if app.vault is None:
+            self.entries = []
+        else:
+            q = self.book.vault_search.strip().lower()
+            self.entries = sorted((e for e in app.vault["entries"]
+                                   if not q or any(q in (e.get(k) or "").lower() for k in ("site", "user", "url"))),
+                                  key=lambda e: ((e.get("site") or "").strip().lower() or "\uffff", e["id"]))
+        self.max_scroll = max(0.0, pg.rule_y(self.LIST_K + len(self.entries) + 1) - (pg.h - 30)) if app.vault else 0.0
+        self.scroll = min(self.scroll, self.max_scroll)
+        self.place()
+
+    def place(self):
+        if self.search:
+            pg = self.page
+            self.search.place(pg.x0 + 24, pg.baseline(0) - self.scroll, pg.x1 - pg.x0 - 24)
+
+    def focus(self):
+        if self.search:
+            self.search.setFocus()
+
+    def lock_text(self):
+        if self.app.store.vault:
+            return 10, "unlock", self.app.vault_unlock
+        return 8, "set up Passwords", self.app.vault_setup
+
+    def items(self):
+        app, pg = self.app, self.page
+        fm = QFontMetricsF(self.f.hand)
+        if app.vault is None:
+            k, text, action = self.lock_text()
+            w = fm.horizontalAdvance(text)
+            x = (pg.x0 + pg.x1 - w) / 2 if app.store.vault else pg.x0
+            return [(QRectF(x, pg.baseline(k) - fm.ascent(), w, fm.height()), ("lock", None), action)]
+        out = [(QRectF(pg.x0, pg.row_top(1) - self.scroll, fm.horizontalAdvance("+ add a login"), pg.L),
+                ("add", None), app.add_login)]
+        for i, e in enumerate(self.entries):
+            out.append((QRectF(pg.x0 - 6, pg.row_top(self.LIST_K + i) - self.scroll + 2, pg.x1 - pg.x0 + 12, pg.L),
+                        ("login", e["id"]), lambda e=e: app.select_login(e)))
+        return out
+
+    def paint(self, p):
+        pg, T, f, app = self.page, self.T, self.f, self.app
+        pg.paint_header(p, "Passwords", "kept under lock and key", self.scroll)
+        pg.draw_rules(p, self.scroll)
+        fm = QFontMetricsF(f.hand)
+        if app.vault is None:
+            k, text, _ = self.lock_text()
+            if app.store.vault:
+                cx = (pg.x0 + pg.x1) / 2
+                paint_padlock(p, T, cx, pg.baseline(4), 1.15)
+                p.setFont(f.hand)
+                p.setPen(T.ink)
+                p.drawText(QRectF(pg.x0, pg.row_top(7), pg.x1 - pg.x0, pg.L), CENTER, "Locked")
+                p.setFont(f.hand_small)
+                p.setPen(T.pencil)
+                p.drawText(QRectF(pg.x0, pg.row_top(8), pg.x1 - pg.x0, pg.L), CENTER,
+                           "it locks again whenever you close the book")
+            else:
+                p.setFont(f.hand)
+                p.setPen(T.ink)
+                for j, ln in enumerate(wrap_text(fm, "Keep your logins here: websites, usernames and passwords, "
+                                                     "with notes.", pg.x1 - pg.x0)):
+                    p.drawText(QPointF(pg.x0, pg.baseline(j)), ln)
+                p.setFont(f.hand_small)
+                p.setPen(T.pencil)
+                sfm = QFontMetricsF(f.hand_small)
+                for j, ln in enumerate(wrap_text(sfm, "They're locked with your journal's password, on top of the "
+                                                      "journal's own encryption, and lock again whenever you close "
+                                                      "the book.",
+                                                 pg.x1 - pg.x0)):
+                    p.drawText(QPointF(pg.x0, pg.baseline(3 + j)), ln)
+            p.setFont(f.hand)
+            p.setPen(shade(T.red, .75) if self.hover == ("lock", None) else T.red)
+            r = self.items()[0][0]
+            p.drawText(QPointF(r.left(), pg.baseline(k)), text)
+            return
+        # search: a little magnifying glass
+        y0 = pg.baseline(0) - self.scroll
+        p.setPen(QPen(T.pencil, 1.6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(pg.x0 + 7, y0 - 8), 6, 6)
+        p.drawLine(QPointF(pg.x0 + 11.5, y0 - 3.5), QPointF(pg.x0 + 16, y0 + 1))
+        p.setFont(f.hand)
+        p.setPen(shade(T.red, .75) if self.hover == ("add", None) else T.red)
+        p.drawText(QPointF(pg.x0, pg.baseline(1) - self.scroll), "+ add a login")
+        sfm = QFontMetricsF(f.hand_small)
+        sel = self.book.vault_sel
+        if not self.entries:
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x0, pg.baseline(self.LIST_K) - self.scroll),
+                       "no matches" if self.book.vault_search.strip() else "nothing saved yet")
+        for i, e in enumerate(self.entries):
+            k = self.LIST_K + i
+            y = pg.baseline(k) - self.scroll
+            if e["id"] == sel or self.hover == ("login", e["id"]):
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qc(T.select, 150 if e["id"] == sel else 70))
+                p.drawRoundedRect(QRectF(pg.x0 - 6, pg.row_top(k) - self.scroll + 4, pg.x1 - pg.x0 + 12, pg.L - 2), 4, 4)
+            user = sfm.elidedText(e.get("user") or "", Qt.TextElideMode.ElideRight, (pg.x1 - pg.x0) * .42)
+            uw = sfm.horizontalAdvance(user)
+            p.setFont(f.hand)
+            p.setPen(T.ink if (e.get("site") or "").strip() else T.faint)
+            p.drawText(QPointF(pg.x0, y), fm.elidedText((e.get("site") or "").strip() or "untitled",
+                                                        Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - uw - 16))
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x1 - uw, y), user)
+
+
+class PasswordDetailContent(Content):
+    """The right page of Passwords: the chosen login, ready to edit."""
+    FIELDS = (("site", "site", "e.g. Gmail"), ("user", "username", "name or email"),
+              ("password", "password", ""), ("url", "website", "https://…"))
+    ROWS = {"site": 0, "user": 1, "password": 2, "url": 4}
+    LABEL_W = 92
+    NOTES_K = 7
+
+    def setup(self):
+        app, pg = self.app, self.page
+        self.login = app.selected_login()
+        self.edits = {}
+        if not self.login:
+            return
+        fm = QFontMetricsF(self.f.hand)
+        for key, _, hint in self.FIELDS:
+            font = None
+            if key == "password":                    # every character plain: l, 1 and I look different
+                font = QFont("Consolas" if "Consolas" in QFontDatabase.families() else "Courier New")
+                font.setPointSizeF(self.f.hand.pointSizeF() * .82)
+            ed = PaperLineEdit(pg, app, self.login.get(key, ""), hint, font=font)
+            if key == "password" and not self.book.vault_show:
+                ed.setEchoMode(QLineEdit.EchoMode.Password)
+            ed.textChanged.connect(lambda text, key=key: self.changed(key, text))
+            x = pg.x0 + self.LABEL_W
+            w = pg.x1 - x - (fm.horizontalAdvance("copy") + 14 if key == "user" else 0)
+            ed.place(x, pg.baseline(self.ROWS[key]), w)
+            ed.show()
+            self.widgets.append(ed)
+            self.edits[key] = ed
+        notes = LinedTextEdit(pg, self.login.get("notes", ""), lambda text: self.changed("notes", text), "notes…")
+        notes.setGeometry(0, int(pg.row_top(self.NOTES_K)), pg.w, int(pg.row_top(self.NOTES_K + 6) - pg.row_top(self.NOTES_K)))
+        notes.show()
+        self.widgets.append(notes)
+        self.edits["notes"] = notes
+
+    def changed(self, key, text):
+        self.login[key] = text
+        self.login["changed"] = dt.date.today().isoformat()
+        self.app.vault_save()
+        if key in ("site", "user"):
+            left = self.book.left.content
+            if isinstance(left, PasswordListContent):
+                left.rebuild()
+                self.book.left.update()
+        self.page.update()
+
+    def focus(self):
+        if "site" in self.edits:
+            self.edits["site"].setFocus()
+
+    def blank_lines(self):
+        """What the page says when no login's chosen, wrapped to the page."""
+        text = ("Choose a login on the left, or add one." if self.app.vault is not None else
+                "Each login keeps a site, a username, a password and notes. Copying a password puts it "
+                "on the clipboard for 30 seconds, then it's cleared, and it's kept out of Windows' "
+                "clipboard history.")
+        return wrap_text(QFontMetricsF(self.f.hand_small), text, self.page.x1 - self.page.x0)
+
+    def links(self):
+        """[(row, x, text, key, action)]"""
+        if not self.login:
+            return [(len(self.blank_lines()) + 1, self.page.x0, "fill logins in your browser", "autofill",
+                     self.app.autofill_setup)]
+        pg, app = self.page, self.app
+        fm = QFontMetricsF(self.f.hand)
+        out, x = [], pg.x0 + self.LABEL_W
+        for text, key, action in ((("hide" if self.book.vault_show else "show"), "show", app.toggle_show_password),
+                                  ("copy", "copy_pw", lambda: app.copy_secret(self.login.get("password", ""), "Password")),
+                                  ("make a strong one", "gen", app.generate_for_login)):
+            out.append((3, x, text, key, action))
+            x += fm.horizontalAdvance(text) + 26
+        out.append((1, pg.x1 - fm.horizontalAdvance("copy"), "copy", "copy_user",
+                    lambda: app.copy_secret(self.login.get("user", ""), "Username")))
+        out.append((14, pg.x0, "delete this login", "delete", lambda: app.delete_login(self.login)))
+        return out
+
+    def items(self):
+        pg = self.page
+        fm = QFontMetricsF(self.f.hand)
+        return [(QRectF(x, pg.baseline(k) - fm.ascent(), fm.horizontalAdvance(text), fm.height()), ("link", key), action)
+                for k, x, text, key, action in self.links()]
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        if not self.login:
+            pg.paint_header(p, "Your logins", "one place for all of them")
+            pg.draw_rules(p)
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            sfm = QFontMetricsF(f.hand_small)
+            for j, ln in enumerate(self.blank_lines()):
+                p.drawText(QPointF(pg.x0, pg.baseline(j)), ln)
+            p.setFont(f.hand)
+            for k, x, text, key, _ in self.links():
+                p.setPen(shade(T.red, .75) if self.hover == ("link", key) else T.red)
+                p.drawText(QPointF(x, pg.baseline(k)), text)
+            return
+        site = (self.login.get("site") or "").strip()
+        changed = self.login.get("changed")
+        try:
+            d = dt.date.fromisoformat(changed)
+            sub = f"changed {d:%B} {d.day}, {d.year}"
+        except (TypeError, ValueError):
+            sub = "a new login"
+        pg.paint_header(p, site or "New login", sub)
+        pg.draw_rules(p)
+        p.setFont(f.hand_small)
+        p.setPen(T.pencil)
+        for key, label, _ in self.FIELDS:
+            p.drawText(QPointF(pg.x0, pg.baseline(self.ROWS[key])), label)
+        p.drawText(QPointF(pg.x0, pg.baseline(self.NOTES_K - 1)), "notes")
+        p.setFont(f.hand)
+        for k, x, text, key, _ in self.links():
+            hot = self.hover == ("link", key)
+            p.setPen(shade(T.red, .75) if hot else T.red)
+            p.drawText(QPointF(x, pg.baseline(k)), text)
+
+
+def paint_switch(p, T, r, v):
+    """An on/off switch; v runs from 0 (off) to 1 (on) as it slides."""
+    p.setPen(QPen(qc(T.ink, 170), 1.3))
+    p.setBrush(mix(mix(T.paper, T.aged, .25), T.tabs[1], v))
+    p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+    kx = r.x() + r.height() / 2 + v * (r.width() - r.height())
+    p.setBrush(mix(T.paper_light, QColor("#ffffff"), .4))
+    p.drawEllipse(QPointF(kx, r.center().y()), r.height() / 2 - 3.5, r.height() / 2 - 3.5)
+
+
+class SettingsContent(Content):
+    TOGGLES = [("rules", "Ruled lines", "the faint lines you write on"),
+               ("margin", "Margin line", "the line down the side of each page"),
+               ("title_page", "Title page", "the “My Journal” page at the front"),
+               ("newest_first", "Flip the book", "newest first, and pages turn the other way"),
+               ("typing_sounds", "Typing sounds", "a soft clack of keys as you write"),
+               ("page_sound", "Page turn sound", "a papery swish when a page turns")]
+    if Autostart.available:
+        TOGGLES.append(("autostart", "Start with Windows", "wait quietly in the tray when you sign in"))
+
+    def setup(self):
+        self.knob = {k: 1.0 if self.app.settings[k] else 0.0 for k, _, _ in self.TOGGLES}
+        self.anims = {}
+        self.theme_k = 1
+        self.toggle_k = self.theme_k + len(THEMES) + 1
+        self.vol_k = self.toggle_k + len(self.TOGGLES) * 2
+        self.dragging = False
+        self.last_preview = 0.0
+
+    def track(self):
+        pg = self.page
+        return QRectF(pg.x1 - 160, pg.baseline(self.vol_k) - 9, 150, 4)
+
+    def set_volume(self, x):
+        r = self.track()
+        v = round(max(0.0, min(1.0, (x - r.left()) / r.width())), 2)
+        if v != self.app.settings.get("volume"):
+            self.app.settings["volume"] = v
+            self.app.schedule_save()
+            self.page.update()
+            now = time.monotonic()
+            if now - self.last_preview > .09:              # let you hear it as you slide
+                self.last_preview = now
+                self.app.sounds.play("key", preview=True)
+
+    def press(self, e):
+        r = self.track().adjusted(-10, -12, 10, 12)
+        if r.contains(e.position()):
+            self.dragging = True
+            self.set_volume(e.position().x())
+            return
+        super().press(e)
+
+    def move(self, e):
+        if self.dragging:
+            if e.buttons() & Qt.MouseButton.LeftButton:
+                self.set_volume(e.position().x())
+                return
+            self.dragging = False
+        super().move(e)
+
+    def release(self, e):
+        self.dragging = False
+
+    def toggle_rect(self, k):
+        pg = self.page
+        return QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24)
+
+    def items(self):
+        pg, out = self.page, []
+        for i, key in enumerate(THEMES):
+            k = self.theme_k + i
+            out.append((QRectF(pg.x0, pg.row_top(k) + 2, pg.x1 - pg.x0, pg.L), ("theme", key),
+                        lambda key=key: self.app.set_theme(key)))
+        for i, (key, _, _) in enumerate(self.TOGGLES):
+            k = self.toggle_k + i * 2
+            out.append((QRectF(pg.x0, pg.row_top(k) + 2, pg.x1 - pg.x0, pg.L * 2), ("toggle", key),
+                        lambda key=key: self.flip_toggle(key)))
+        out.append((self.track().adjusted(-10, -12, 10, 12), ("volume", None), None))
+        return out
+
+    def flip_toggle(self, key):
+        on = self.app.toggle_setting(key)
+        anim = self.anims.get(key)
+        if anim is None:
+            anim = self.anims[key] = QVariantAnimation(self.page)
+            anim.setDuration(180)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.valueChanged.connect(lambda v, key=key: (self.knob.__setitem__(key, float(v)), self.page.update()))
+        anim.stop()
+        anim.setStartValue(self.knob[key])
+        anim.setEndValue(1.0 if on else 0.0)
+        anim.start()
+
+    def paint(self, p):
+        pg, T, f, app = self.page, self.T, self.f, self.app
+        pg.paint_header(p, "Settings", "make it yours")
+        pg.draw_rules(p)
+        fm = QFontMetricsF(f.hand)
+        p.setFont(f.hand)
+        p.setPen(T.ink)
+        p.drawText(QPointF(pg.x0, pg.baseline(0)), "Theme")
+        for i, (key, d) in enumerate(THEMES.items()):
+            k = self.theme_k + i
+            y = pg.baseline(k)
+            chosen = app.settings["theme"] == key
+            hot = self.hover == ("theme", key)
+            cx, cy = pg.x0 + 9, y - 7
+            p.setPen(QPen(T.ink, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(cx, cy), 7, 7)
+            if chosen:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(T.red)
+                p.drawEllipse(QPointF(cx, cy), 3.8, 3.8)
+            p.setFont(f.hand)
+            p.setPen(T.ink if chosen or hot else T.pencil)
+            p.drawText(QPointF(pg.x0 + 26, y), d["name"])
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x0 + 34 + fm.horizontalAdvance(d["name"]), y), "— " + d["blurb"])
+            sx = pg.x1 - 46                                         # tiny swatches of the theme
+            for j, c in enumerate((d["leather"], d["paper"], d["tabs"][0])):
+                p.setPen(QPen(qc(T.ink, 90), .8))
+                p.setBrush(QColor(c))
+                p.drawRoundedRect(QRectF(sx + j * 16, y - 15, 13, 13), 3, 3)
+        for i, (key, label, desc) in enumerate(self.TOGGLES):
+            k = self.toggle_k + i * 2
+            p.setFont(f.hand)
+            p.setPen(T.ink)
+            p.drawText(QPointF(pg.x0, pg.baseline(k)), label)
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x0, pg.baseline(k + 1)), desc)
+            paint_switch(p, T, self.toggle_rect(k), self.knob[key])
+        # the volume slider
+        k, vol = self.vol_k, app.settings.get("volume", .6)
+        p.setFont(f.hand)
+        p.setPen(T.ink)
+        p.drawText(QPointF(pg.x0, pg.baseline(k)), "Sound volume")
+        p.setFont(f.hand_small)
+        p.setPen(T.pencil)
+        p.drawText(QPointF(pg.x0, pg.baseline(k + 1)), "for typing and page turns")
+        r = self.track()
+        pct = f"{round(vol * 100)}%"
+        p.drawText(QPointF(r.left() - 14 - QFontMetricsF(f.hand_small).horizontalAdvance(pct), pg.baseline(k)), pct)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(mix(T.paper, T.aged, .35))
+        p.drawRoundedRect(r, 2, 2)
+        p.setBrush(T.tabs[1])
+        p.drawRoundedRect(QRectF(r.left(), r.top(), r.width() * vol, r.height()), 2, 2)
+        hot = self.dragging or self.hover == ("volume", None)
+        p.setPen(QPen(qc(T.ink, 170), 1.3))
+        p.setBrush(mix(T.paper_light, QColor("#ffffff"), .4))
+        p.drawEllipse(QPointF(r.left() + r.width() * vol, r.center().y()), 9 if hot else 8, 9 if hot else 8)
+
+
+class AboutContent(Content):
+    SWITCHES = ("ask_password", "ask_on_open")
+
+    def setup(self):
+        self.knob = {k: 1.0 if self.app.settings.get(k) else 0.0 for k in self.SWITCHES}
+        self.anims = {}
+
+    def flip(self, key):
+        self.app.toggle_setting(key)
+        for k in self.SWITCHES:                      # one can change the other
+            end = 1.0 if self.app.settings.get(k) else 0.0
+            if self.knob[k] == end:
+                continue
+            anim = self.anims.get(k)
+            if anim is None:
+                anim = self.anims[k] = QVariantAnimation(self.page)
+                anim.setDuration(180)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.valueChanged.connect(lambda v, k=k: (self.knob.__setitem__(k, float(v)), self.page.update()))
+            anim.stop()
+            anim.setStartValue(self.knob[k])
+            anim.setEndValue(end)
+            anim.start()
+
+    def rows(self):
+        """What's on the page, line by line: ("text", text, font, color) or ("links", [(key, text, action)])."""
+        app, f, T = self.app, self.f, self.T
+        store, place = app.store, app.store.place
+        start = self.book.start
+        words = sum(len(v.split()) for v in store.journal.values())
+        todo = sum(1 for t in store.todos if not t["done"])
+        n = len(store.journal)
+        out = [("text", f"begun {start:%B} {start.day}, {start.year}", f.hand, T.ink),
+               ("text", f"{n} page{'s' if n != 1 else ''} written  ·  {words:,} word{'s' if words != 1 else ''}", f.hand, T.ink),
+               ("text", f"{todo} to do  ·  {len(store.todos) - todo} done", f.hand, T.ink),
+               ("text", f"{len(store.notes)} sticky note{'s' if len(store.notes) != 1 else ''}", f.hand, T.ink),
+               ("text", "", f.hand, T.ink),
+               ("text", "Where it's kept", f.hand, T.ink)]
+        fm = QFontMetricsF(f.ui)
+        path = place.path if place else os.path.abspath(DATA_PATH)
+        for ln in wrap_text(fm, path.replace("\\", "\\ ").replace("/", "/ "), self.page.x1 - self.page.x0):
+            out.append(("text", ln.replace("\\ ", "\\").replace("/ ", "/"), f.ui, T.pencil))
+        if not place:
+            status = "on this PC only, locked with your password" if store.pw_key else \
+                "on this PC only, locked to your Windows account"
+        elif store.unreadable:
+            status = "it opens with a new password now: type it below"
+        elif store.offline:
+            status = "not connected: changes wait on this PC till it's back"
+        else:
+            status = "locked with your password, so other PCs can open it"
+        out.append(("text", status, f.hand_small, T.red if place and (store.offline or store.unreadable) else T.pencil))
+        if place and store.unreadable:
+            out.append(("links", [(("place", "reopen"), "type the new password", app.reopen_folder_journal),
+                                  (("place", "here"), "keep it on this PC only", app.keep_here)]))
+        elif place:
+            out.append(("links", [(("place", "folder"), "change folder", app.choose_folder),
+                                  (("place", "here"), "keep it on this PC only", app.keep_here)]))
+        else:
+            out.append(("links", [(("place", "folder"), "keep it in a folder", app.choose_folder)]))
+        out += [("text", "", f.hand, T.ink),
+                ("switch", "Ask for a password", f.hand, T.ink, "ask_password"),
+                ("text", "every time My Journal starts", f.hand_small, T.pencil),
+                ("switch", "…and when you open the book", f.hand, T.ink, "ask_on_open"),
+                ("text", "from the tray, after it's closed or minimized", f.hand_small, T.pencil)]
+        if app.journal_pw():
+            out.append(("links", [(("pw", "change"), "change your journal's password", app.change_password)]))
+        out += [
+                ("text", "", f.hand, T.ink),
+                ("text", "Backups", f.hand, T.ink),
+                ("links", [(("backup", "export"), "export a backup", app.export_backup),
+                           (("backup", "import"), "import a backup", app.import_backup)]),
+                ("text", "a password-locked copy of everything, to keep safe", f.hand_small, T.pencil)]
+        return out
+
+    def items(self):
+        pg, fm = self.page, QFontMetricsF(self.f.hand)
+        out = []
+        for k, row in enumerate(self.rows()):
+            if row[0] == "switch":
+                out.append((QRectF(pg.x0, pg.row_top(k) + 2, pg.x1 - pg.x0, pg.L * 2), ("switch", row[4]),
+                            lambda key=row[4]: self.flip(key)))
+            if row[0] != "links":
+                continue
+            x, y = pg.x0, pg.baseline(k) - fm.ascent()
+            for key, text, action in row[1]:
+                w = fm.horizontalAdvance(text)
+                out.append((QRectF(x, y, w, fm.height()), key, action))
+                x += w + 36
+        return out
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        pg.paint_header(p, "This Journal", "a few numbers")
+        pg.draw_rules(p)
+        for k, row in enumerate(self.rows()):
+            if row[0] == "switch":
+                paint_switch(p, T, QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24), self.knob[row[4]])
+            if row[0] in ("text", "switch"):
+                _, text, font, color = row[:4]
+                p.setFont(font)
+                p.setPen(color)
+                p.drawText(QPointF(pg.x0, pg.baseline(k)), text)
+                continue
+            p.setFont(f.hand)
+            x = pg.x0
+            fm = QFontMetricsF(f.hand)
+            for key, text, _ in row[1]:
+                p.setPen(shade(T.red, .75) if self.hover == key else T.red)
+                p.drawText(QPointF(x, pg.baseline(k)), text)
+                x += fm.horizontalAdvance(text) + 36
+
+
+# ---------------------------------------------------------------- one page of the book
+class PageView(QWidget):
+    def __init__(self, book, side, rect):
+        super().__init__(book)
+        self.book, self.app, self.side = book, book.app, side
+        self.setGeometry(rect)
+        self.w, self.h = rect.width(), rect.height()
+        self.setMouseTracking(True)
+        self.L = self.app.line_h
+        self.base = self.app.base
+        self.rule_gap = 4
+        outer, spine = 40, 48
+        self.x0, self.x1 = (outer, self.w - spine) if side == "left" else (spine, self.w - outer)
+        self.ty = 104
+        self.content = None
+        self._paper = None
+
+    def row_top(self, k):
+        return self.ty + k * self.L
+
+    def baseline(self, k):
+        return self.ty + k * self.L + self.base
+
+    def rule_y(self, k):
+        return self.baseline(k) + self.rule_gap
+
+    def rule_span(self):
+        return (24, self.w - 10) if self.side == "right" else (10, self.w - 24)
+
+    def invalidate(self):
+        self._paper = None
+        self.update()
+
+    def set_content(self, content):
+        if self.content:
+            self.content.teardown()
+        self.content = content
+        content.setup()
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def paper(self):
+        dpr = self.devicePixelRatioF()
+        if self._paper is not None and self._paper.devicePixelRatio() == dpr:
+            return self._paper
+        T, w, h = self.app.T, self.w, self.h
+        pm = QPixmap(int(w * dpr), int(h * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(T.paper)
+        p = QPainter(pm)
+        p.setRenderHints(AA)
+        rect = QRectF(0, 0, w, h)
+        rg = QRadialGradient(QPointF(w * .5, h * .42), max(w, h) * .8)
+        rg.setColorAt(0, T.paper_light)
+        rg.setColorAt(.65, T.paper)
+        rg.setColorAt(1, mix(T.paper, T.aged, .14))
+        p.fillRect(rect, rg)
+        for y0, y1 in ((0, 16), (h, h - 16)):                       # top & bottom edges
+            g = QLinearGradient(0, y0, 0, y1)
+            g.setColorAt(0, qc(T.edge1, 230))
+            g.setColorAt(1, qc(T.edge1, 0))
+            p.fillRect(QRectF(0, min(y0, y1), w, 16), g)
+        d = 1 if self.side == "right" else -1
+        ox = w if self.side == "right" else 0                       # outer edge meets the torn edge
+        g = QLinearGradient(ox - d * 22, 0, ox, 0)
+        g.setColorAt(0, qc(T.edge1, 0))
+        g.setColorAt(1, qc(T.edge1, 255))
+        p.fillRect(QRectF(min(ox, ox - d * 22), 0, 22, h), g)
+        sx = 0 if self.side == "right" else w                       # curving into the spine
+        g = QLinearGradient(sx, 0, sx + d * 84, 0)
+        g.setColorAt(0, qc(T.paper_shade, 245))
+        g.setColorAt(.06, qc(T.paper_shade, 190))
+        g.setColorAt(.3, qc(T.paper_shade, 80))
+        g.setColorAt(1, qc(T.paper_shade, 0))
+        p.fillRect(QRectF(min(sx, sx + d * 84), 0, 84, h), g)
+        p.end()
+        self._paper = pm
+        return pm
+
+    def paint_header(self, p, title, sub=None, dy=0.0):
+        f, T = self.app.fonts, self.app.T
+        font = f.head(T)
+        fm = QFontMetricsF(font)
+        p.setFont(font)
+        p.setPen(T.ink)
+        p.drawText(QPointF(self.x0, 20 + fm.ascent() - dy), title)
+        if sub:
+            p.setFont(f.serif_it)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(self.x1 - QFontMetricsF(f.serif_it).horizontalAdvance(sub), self.ty - 18 - dy), sub)
+        return fm.horizontalAdvance(title)
+
+    def draw_rules(self, p, dy=0.0, start_k=0):
+        if not self.app.settings["rules"]:
+            return
+        k = start_k
+        while True:
+            y = self.rule_y(k) - dy
+            if y > self.h - 34:
+                break
+            if y > 0:
+                self.paint_rule(p, y)
+            k += 1
+
+    def paint_rule(self, p, y):
+        """One ruled writing line."""
+        rx0, rx1 = self.rule_span()
+        p.setPen(QPen(self.app.T.rule, 1))
+        p.drawLine(QPointF(rx0, y + .5), QPointF(rx1, y + .5))
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(AA)
+        p.drawPixmap(0, 0, self.paper())
+        T = self.app.T
+        if self.app.settings["margin"] and self.content and self.content.lined:
+            pen = QPen(qc(T.margin, 200), 1.2)
+            if T.cafe:
+                pen.setDashPattern([3, 3])
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            x = self.x0 - 14.5
+            p.drawLine(QPointF(x, 0), QPointF(x, self.h))
+        if self.content:
+            self.content.paint(p)
+            self.content.paint_scrollbar(p)
+        if T.cafe:
+            self.paint_washi(p)
+        p.end()
+
+    def paint_washi(self, p):
+        """A strip of patterned washi tape holding the top of the page down."""
+        T = self.app.T
+        right = self.side == "right"
+        col = T.tabs[0] if right else T.tabs[1]
+        paint_washi_strip(p, self.w * (.62 if right else .38), 3, 96, 22, -4 if right else 3.5, col, right,
+                          11 if right else 5)
+
+    def mousePressEvent(self, e):
+        if not self.content:
+            return
+        if e.button() == Qt.MouseButton.RightButton:
+            self.content.context(e)
+        elif e.button() == Qt.MouseButton.LeftButton:
+            self.content.press(e)
+
+    def mouseMoveEvent(self, e):
+        if self.content:
+            self.content.move(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.content:
+            self.content.release(e)
+
+    def leaveEvent(self, e):
+        if self.content:
+            self.content.leave()
+
+    def wheelEvent(self, e):
+        if self.content:
+            self.content.wheel(e)
+
+
+# ---------------------------------------------------------------- the page-turn animation
+class FlipOverlay(QWidget):
+    """Draws the page as it turns over the spine, in perspective, at the screen's frame rate."""
+
+    def __init__(self, book):
+        super().__init__(book)
+        self.book = book
+        self.t = 0.0
+        self.old_dst = None
+        self.anim = QVariantAnimation(self)
+        self.anim.setStartValue(0.0)
+        self.anim.setEndValue(1.0)
+        self.anim.setDuration(850)
+        self.anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.anim.valueChanged.connect(self._step)
+        self.anim.finished.connect(self._done)
+        self.hide()
+
+    def start(self, src, dst, old_src, old_dst, new_dst, after):
+        self.src_rect, self.dst_rect = QRectF(src.geometry()), QRectF(dst.geometry())
+        self.old_src, self.old_dst, self.new_dst = old_src, old_dst, new_dst
+        self.after = after
+        self.t = 0.0
+        self.setGeometry(self.book.rect())
+        self.raise_()
+        self.show()
+        self.anim.start()
+
+    def _step(self, v):
+        self.t = float(v)
+        self.update()
+
+    def _done(self):
+        self.hide()
+        self.old_src = self.old_dst = self.new_dst = None
+        self.book.flipping = False
+        if self.after:
+            self.after()
+
+    STRIPS = 56
+    BEND = 0.75          # how much the page bends (radians at its outer edge)
+    DEPTH = 2600.0       # perspective: how close the lifted page comes to you
+
+    def page_shape(self, theta, w):
+        """Points along the turning page, from the spine (s=0) to its outer edge (s=w).
+
+        The page is a bent sheet, not a stiff board: early in the turn the outer edge leads (you
+        lift it by the corner), later it trails behind and floats down.  Returns (s, x, z, angle),
+        with x measured away from the spine towards the side the page started on, z up off the book.
+        """
+        n = self.STRIPS
+        bend = self.BEND * math.sin(2 * theta) + 0.3 * math.sin(theta)
+        pts, x, z = [(0.0, 0.0, 0.0, theta)], 0.0, 0.0
+        ds = w / n
+        for i in range(n):
+            u = (i + .5) / n
+            a = theta + bend * u ** 1.6
+            x += math.cos(a) * ds
+            z += math.sin(a) * ds
+            pts.append(((i + 1) * ds, x, z, theta + bend * ((i + 1) / n) ** 1.6))
+        return pts
+
+    def paintEvent(self, e):
+        if self.old_dst is None:
+            return
+        p = QPainter(self)
+        p.setRenderHints(AA)
+        theta = math.pi * self.t
+        spine = self.book.spine_x
+        src_r, dst_r = self.src_rect, self.dst_rect
+        d = 1 if src_r.center().x() > spine else -1            # which way "away from the spine" is
+        w, h = src_r.width(), src_r.height()
+        top, cy = src_r.top(), src_r.center().y()
+        p.drawPixmap(dst_r.topLeft(), self.old_dst)             # the landing side, until it's covered
+        pts = self.page_shape(theta, w)
+        lift = math.sin(theta)
+
+        # the shadow the lifted page casts on the paper beside its outer edge
+        ex = pts[-1][1]
+        flat_x = spine + d * ex
+        out = d if ex >= 0 else -d
+        sw = 80 * lift + 6
+        g = QLinearGradient(flat_x, 0, flat_x + out * sw, 0)
+        g.setColorAt(0, qc("#000000", 80 * lift + 8))
+        g.setColorAt(1, qc("#000000", 0))
+        p.save()
+        p.setClipRect(src_r if ex >= 0 else dst_r)
+        p.fillRect(QRectF(min(flat_x, flat_x + out * sw), top, sw, h), g)
+        p.restore()
+
+        # the page itself, drawn as thin strips that follow the bend, in perspective
+        def screen(x, z):
+            f = self.DEPTH / (self.DEPTH - z)
+            return spine + d * x * f, h / 2 * f
+
+        def pix(pm, right_side, s_):
+            ratio = pm.width() / w
+            return (s_ if right_side else w - s_) * ratio
+
+        src_right = src_r.center().x() > spine
+        dst_right = not src_right
+        strips = []
+        for i in range(self.STRIPS):
+            s0, x0, z0, a0 = pts[i]
+            s1, x1, z1, a1 = pts[i + 1]
+            X0, hh0 = screen(x0, z0)
+            X1, hh1 = screen(x1, z1)
+            if abs(X1 - X0) < .05:
+                continue
+            front = (x1 - x0) > 0                               # facing up: the page's front side
+            pm, side = (self.old_src, src_right) if front else (self.new_dst, dst_right)
+            strips.append((pm, side, s0, s1, X0, X1, hh0, hh1, a0, a1, i == self.STRIPS - 1))
+
+        def quad(pm, side, s0, s1, X0, X1, hh0, hh1):
+            a, b = pix(pm, side, s0), pix(pm, side, s1)
+            ph = pm.height()
+            src_q = QPolygonF([QPointF(a, 0), QPointF(b, 0), QPointF(b, ph), QPointF(a, ph)])
+            dst_q = QPolygonF([QPointF(X0, cy - hh0), QPointF(X1, cy - hh1),
+                               QPointF(X1, cy + hh1), QPointF(X0, cy + hh0)])
+            tr = QTransform()
+            ok = QTransform.quadToQuad(src_q, dst_q, tr)
+            return ok, tr, a, b, ph
+
+        for pm, side, s0, s1, X0, X1, hh0, hh1, a0, a1, last in strips:      # the paper
+            if not last:                                        # overlap strips a touch: no seams
+                k = .18
+                s1, X1, hh1 = s1 + (s1 - s0) * k, X1 + (X1 - X0) * k, hh1 + (hh1 - hh0) * k
+            ok, tr, a, b, ph = quad(pm, side, s0, s1, X0, X1, hh0, hh1)
+            if not ok:
+                continue
+            p.save()
+            p.setTransform(tr, True)
+            lo, hi = min(a, b), max(a, b)
+            p.drawPixmap(QRectF(lo, 0, hi - lo, ph), pm, QRectF(lo, 0, hi - lo, ph))
+            p.restore()
+
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)   # shading tiles exactly
+        for pm, side, s0, s1, X0, X1, hh0, hh1, a0, a1, last in strips:      # light and shade
+            ok, tr, a, b, ph = quad(pm, side, s0, s1, X0, X1, hh0, hh1)
+            if not ok:
+                continue
+            # brightest lying flat, darker as the paper turns edge-on to you
+            dark0 = 120 * (1 - abs(math.cos(a0))) ** 1.4
+            dark1 = 120 * (1 - abs(math.cos(a1))) ** 1.4
+            p.save()
+            p.setTransform(tr, True)
+            sg = QLinearGradient(a, 0, b, 0)
+            sg.setColorAt(0, qc("#2a1a0a", dark0))
+            sg.setColorAt(1, qc("#2a1a0a", dark1))
+            p.fillRect(QRectF(min(a, b), 0, abs(b - a), ph), sg)
+            p.restore()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        X, hh = screen(pts[-1][1], pts[-1][2])                  # a fine line along the free edge
+        p.setPen(QPen(qc(self.book.app.T.page_line, 200), 1))
+        p.drawLine(QPointF(X, cy - hh), QPointF(X, cy + hh))
+        p.end()
+
+    def mousePressEvent(self, e):
+        e.accept()                                                # no clicking mid-turn
+
+
+# ---------------------------------------------------------------- the book window
+class BookWindow(QWidget):
+    def __init__(self, app):
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setWindowTitle("My Journal")
+        self.setWindowIcon(app.icon)
+        self.setMouseTracking(True)
+        self.app = app
+        self.mode = "journal"
+        self.flipping = False
+        self.new_task_draft = ""
+        self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
+        self.vault_sel = None
+        self.vault_show = False
+        self.hover = None
+        self.start = app.journal_start()
+        self.spread = self.spread_for(dt.date.today())
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(300)
+        self._notes_timer.timeout.connect(self._render_notes)
+
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        H = int(min(scr.height() * .8, 790))
+        W = int(min(H * 1.48, scr.width() * .9))
+        self.W, self.H = W, H
+        self.m = m = 38
+        self.tab_out = 37
+        self.ribbon_out = 70
+        self.g = 2
+        self.pw = (W - 2 * m - self.g) // 2
+        self.ph = H - 2 * m
+        self.ox = self.oy = 40                       # room for the shadow and lifted pages
+        ww = self.ox + W + self.tab_out + 30
+        wh = self.oy + H + self.ribbon_out + 12
+        self.resize(ww, wh)
+        pos = app.settings.get("book_pos")
+        if pos and QGuiApplication.screenAt(QPoint(pos[0] + ww // 2, pos[1] + 80)):
+            self.move(pos[0], pos[1])
+        else:
+            self.move(scr.x() + (scr.width() - ww) // 2, scr.y() + max(0, (scr.height() - wh) // 2))
+        self.left_rect = QRect(self.ox + m, self.oy + m, self.pw, self.ph)
+        self.right_rect = QRect(self.ox + m + self.pw + self.g, self.oy + m, self.pw, self.ph)
+        self.spine_x = self.ox + m + self.pw + self.g / 2
+
+        self.build_chrome()
+        self.left = PageView(self, "left", self.left_rect)
+        self.right = PageView(self, "right", self.right_rect)
+        self.overlay = FlipOverlay(self)
+        for key, step in (("PgUp", -1), ("PgDown", 1)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
+        self.render_spread()
+
+    # -- page numbers
+    def newest_first(self):
+        """The book is flipped over: newest entries first, and pages turn left-to-right."""
+        return bool(self.app.settings.get("newest_first"))
+
+    def base(self):
+        """Number of the lowest page on the first spread: 0 is the title page, 1 when it's hidden."""
+        return 0 if self.app.settings.get("title_page", True) else 1
+
+    def page_on(self, side):
+        """Page number shown on a side. A flipped book is mirrored: the lower page is on the right."""
+        lower = (side == "left") != self.newest_first()
+        return self.spread + (0 if lower else 1)
+
+    def side_turning(self, direction):
+        """The page that turns over when going forward (+1) or back (-1)."""
+        forward_side = "left" if self.newest_first() else "right"
+        if direction > 0:
+            return forward_side
+        return "right" if forward_side == "left" else "left"
+
+    def date_for(self, page_no):
+        if self.newest_first():
+            return dt.date.today() - dt.timedelta(days=page_no - 1)
+        return self.start + dt.timedelta(days=page_no - 1)
+
+    def spread_for(self, d):
+        if self.newest_first():
+            p = (dt.date.today() - d).days + 1
+        else:
+            p = (d - self.start).days + 1
+        base = self.base()
+        return max(base, p - (p - base) % 2)
+
+    # -- drawing the book (the parts that don't change are drawn once into a picture)
+    def cover_outline(self, inset=0.0):
+        pts = []
+        for (x, y, nx, ny), o in zip(self.cover_pts, self.cover_offs):
+            d = o - inset
+            pts.append((x + nx * d, y + ny * d))
+        return make_path(pts)
+
+    def build_chrome(self):
+        T = self.app.T
+        ox, oy, W, H, m = self.ox, self.oy, self.W, self.H, self.m
+        rnd = random.Random(21)
+        self.cover_pts = rounded_path(ox, oy, ox + W, oy + H, 22, 3)
+        n = len(self.cover_pts)
+        wob = Wobble(rnd, 1.5 if T.torn else .35, bumps=6 if T.torn else 0, bump_amp=-3.2)
+        self.cover_offs = [wob(i / n) for i in range(n)]
+        cover = self.cover_outline()
+        dpr = self.devicePixelRatioF() or 1.0
+        size = self.size()
+
+        # soft shadow: draw the silhouette small, then scale it up smoothly
+        k = 10
+        img = QImage(max(1, size.width() // k), max(1, size.height() // k), QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        p.setRenderHints(AA)
+        p.scale(1 / k, 1 / k)
+        p.fillPath(cover.translated(0, 12), qc("#000000", 150))
+        p.end()
+        self.shadow = QPixmap.fromImage(img.scaled(size.width(), size.height(), Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                   Qt.TransformationMode.SmoothTransformation))
+
+        pm = QPixmap(int(size.width() * dpr), int(size.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHints(AA)
+        if T.cafe:
+            self.paint_kraft_cover(p, cover, rnd)
+        else:
+            self.paint_leather_cover(p, cover, rnd)
+        self.paint_sheets(p, QRectF(self.left_rect), "left", 3)
+        self.paint_sheets(p, QRectF(self.right_rect), "right", 5)
+        if T.cafe:
+            self.paint_tea_tag(p)
+        else:
+            self.paint_ribbon(p)
+        p.end()
+        self.chrome = pm
+
+    def paint_kraft_cover(self, p, cover, rnd):
+        """A kraft-board cover with a cloth-bound spine and copper corner caps."""
+        T = self.app.T
+        ox, oy, W, H = self.ox, self.oy, self.W, self.H
+        p.fillPath(cover, T.leather)
+        p.save()
+        p.setClipPath(cover)
+        for _ in range(3200):                                          # paper fibres
+            x, y = rnd.uniform(ox, ox + W), rnd.uniform(oy, oy + H)
+            a, ln = rnd.uniform(0, math.pi), rnd.uniform(2, 7)
+            col = T.leather_dark if rnd.random() < .6 else T.leather_light
+            p.setPen(QPen(qc(col, rnd.uniform(30, 70)), .7))
+            p.drawLine(QPointF(x, y), QPointF(x + math.cos(a) * ln, y + math.sin(a) * ln))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for width, a in ((24, 22), (9, 40), (2.4, 120)):              # worn, darker edges
+            p.setPen(QPen(qc(T.edge, a), width))
+            p.drawPath(cover)
+        sx, bw = self.spine_x, 92                                      # cloth tape over the spine
+        band = QRectF(sx - bw / 2, oy - 4, bw, H + 8)
+        p.fillRect(band, T.spine)
+        p.setPen(QPen(qc("#ffffff", 14), 1))
+        y = band.top()
+        while y < band.bottom():                                       # woven texture
+            p.drawLine(QPointF(band.left(), y), QPointF(band.right(), y))
+            y += 2
+        p.setPen(QPen(qc("#000000", 22), 1))
+        x = band.left()
+        while x < band.right():
+            p.drawLine(QPointF(x, band.top()), QPointF(x, band.bottom()))
+            x += 2
+        for ex in (band.left(), band.right()):                         # where the cloth meets the board
+            p.setPen(QPen(qc("#000000", 70), 2))
+            p.drawLine(QPointF(ex, band.top()), QPointF(ex, band.bottom()))
+        sg = QLinearGradient(sx - 14, 0, sx + 14, 0)
+        sg.setColorAt(0, qc("#000000", 0))
+        sg.setColorAt(.5, qc("#000000", 120))
+        sg.setColorAt(1, qc("#000000", 0))
+        p.fillRect(QRectF(sx - 14, oy, 28, H), sg)
+        cs = 46                                                        # copper corner caps
+        for cx, cy, dx, dy in ((ox, oy, 1, 1), (ox + W, oy, -1, 1), (ox, oy + H, 1, -1), (ox + W, oy + H, -1, -1)):
+            cap = QPainterPath(QPointF(cx, cy + dy * cs))
+            cap.lineTo(cx, cy)
+            cap.lineTo(cx + dx * cs, cy)
+            cap.quadTo(QPointF(cx + dx * cs * .42, cy + dy * cs * .42), QPointF(cx, cy + dy * cs))
+            g = QLinearGradient(QPointF(cx, cy), QPointF(cx + dx * cs * .5, cy + dy * cs * .5))
+            g.setColorAt(0, shade(T.brass, .75))
+            g.setColorAt(.6, shade(T.brass, 1.3))
+            g.setColorAt(1, shade(T.brass, 1.0))
+            p.fillPath(cap.translated(0, 1.5), qc("#000000", 60))
+            p.fillPath(cap, g)
+            p.setPen(QPen(shade(T.brass, .6), .8))
+            p.drawPath(cap)
+        p.restore()
+
+    def paint_tea_tag(self, p):
+        """The café's bookmark: a tea-bag tag on a string, hanging out of the bottom."""
+        T = self.app.T
+        x = self.right_rect.left() + 54
+        top = self.right_rect.bottom() - 4
+        bot = self.oy + self.H + self.ribbon_out - 16
+        tw, th = 30, 34
+        ty = bot - th
+        string = QPainterPath(QPointF(x, top))
+        string.cubicTo(QPointF(x - 8, top + 18), QPointF(x + 10, ty - 14), QPointF(x + 2, ty + 3))
+        p.setPen(QPen(QColor("#efe6d4"), 1.3))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(string)
+        tag = QRectF(x + 2 - tw / 2, ty, tw, th)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qc("#000000", 50))
+        p.drawRoundedRect(tag.translated(1, 2), 3, 3)
+        p.setBrush(QColor("#f5ecdc"))
+        p.setPen(QPen(QColor("#cbb894"), .8))
+        p.drawRoundedRect(tag, 3, 3)
+        p.fillRect(QRectF(tag.left() + .5, tag.top() + .5, tag.width() - 1, 9), T.ribbon)
+        p.setPen(QPen(QColor("#9a9a9a"), 2))                         # the staple
+        p.drawLine(QPointF(tag.center().x() - 4, ty + 4), QPointF(tag.center().x() + 4, ty + 4))
+        leaf = QPainterPath(QPointF(tag.center().x() - 7, tag.bottom() - 7))  # a tea leaf
+        leaf.quadTo(QPointF(tag.center().x() - 6, tag.top() + 13), QPointF(tag.center().x() + 7, tag.top() + 13))
+        leaf.quadTo(QPointF(tag.center().x() + 6, tag.bottom() - 7), QPointF(tag.center().x() - 7, tag.bottom() - 7))
+        p.setPen(QPen(shade(T.ribbon, .7), 1))
+        p.setBrush(qc(T.ribbon, 160))
+        p.drawPath(leaf)
+        p.drawLine(QPointF(tag.center().x() - 7, tag.bottom() - 7), QPointF(tag.center().x() + 3, tag.top() + 17))
+        stroke = QPainterPath(QPointF(x - 8, top))
+        stroke.addRect(QRectF(x - 10, top, 22, ty - top))
+        stroke.addRect(tag.adjusted(-3, -3, 3, 3))
+        self.ribbon_path = stroke
+
+    def paint_leather_cover(self, p, cover, rnd):
+        T = self.app.T
+        ox, oy, W, H = self.ox, self.oy, self.W, self.H
+        p.fillPath(cover, T.leather)
+        p.save()
+        p.setClipPath(cover)
+        for div, alpha in ((18, 1.0), (6, .5)):                        # mottled leather
+            cols, rows = max(2, W // div), max(2, H // div)
+            tex = QImage(cols, rows, QImage.Format.Format_RGB32)
+            for yy in range(rows):
+                for xx in range(cols):
+                    tex.setPixelColor(xx, yy, mix(T.leather_dark, T.leather_light, rnd.random()))
+            p.setOpacity(T.texture * alpha)
+            p.drawImage(QRectF(ox, oy, W, H), tex.scaled(W, H, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                         Qt.TransformationMode.SmoothTransformation))
+        p.setOpacity(1)
+        for _ in range(16):                                            # scuffs from use
+            x, y = rnd.uniform(ox + 8, ox + W - 8), rnd.uniform(oy + 8, oy + H - 8)
+            r = rnd.uniform(10, 38)
+            rg = QRadialGradient(QPointF(x, y), r)
+            rg.setColorAt(0, qc(T.leather_light, 55))
+            rg.setColorAt(1, qc(T.leather_light, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(rg)
+            p.drawEllipse(QPointF(x, y), r, r * rnd.uniform(.4, .8))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for width, a in ((30, 30), (14, 50), (6, 85), (2.2, 170)):    # darker, burnished edges
+            p.setPen(QPen(qc(T.edge, a), width))
+            p.drawPath(cover)
+        sg = QLinearGradient(self.spine_x - 12, 0, self.spine_x + 12, 0)   # the spine's fold
+        sg.setColorAt(0, qc(T.edge, 0))
+        sg.setColorAt(.5, qc(T.edge, 210))
+        sg.setColorAt(1, qc(T.edge, 0))
+        p.fillRect(QRectF(self.spine_x - 12, oy, 24, H), sg)
+        p.restore()
+        stitch = self.cover_outline(13)                                # saddle stitching
+        for path, col, width in ((stitch.translated(.8, .9), qc(T.edge, 170), 2.0), (stitch, T.stitch, 1.6)):
+            pen = QPen(col, width)
+            pen.setDashPattern([3.5, 2.6])
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawPath(path)
+
+    def paint_sheets(self, p, rect, side, seed):
+        """The page block: a stack of sheets around each page (torn and uneven, or neat)."""
+        T, m = self.app.T, self.m
+        rnd = random.Random(seed)
+        right = side == "right"
+        spine, outer = (rect.left(), rect.right()) if right else (rect.right(), rect.left())
+        d = 1 if right else -1
+        top, bot = rect.top(), rect.bottom()
+        lt, lo = rect.width(), rect.height()
+        total = 2 * lt + lo
+        geo = []
+        for i in range(int(total / 3) + 1):
+            u = min(total, i * 3)
+            if u <= lt:
+                g = (spine + d * u, top, 0, -1, "top")
+            elif u <= lt + lo:
+                g = (outer, top + (u - lt), d, 0, "outer")
+            else:
+                g = (outer - d * (u - lt - lo), bot, 0, 1, "bottom")
+            t = min(1.0, abs(g[0] - spine) / 95)
+            geo.append(g + (t * t * (3 - 2 * t), u / total))
+
+        def offsets(base, wob, jitter):
+            out = []
+            for bx, by, nx, ny, edge, taper, t in geo:
+                o = (base + wob(t) + rnd.uniform(-jitter, jitter)) * taper
+                o = max(.5, min(o, m + 9))
+                if right and edge == "top" and abs(bx - outer) < 130:
+                    o = min(o, m - 24)                      # keep the brass buttons on clear leather
+                out.append(o)
+            return out
+
+        def path(offs, frac=1.0):
+            pts = [(spine, top)] + [(bx + nx * o * frac, by + ny * o * frac)
+                                    for (bx, by, nx, ny, *_), o in zip(geo, offs)] + [(spine, bot)]
+            return make_path(pts)
+
+        n = 9
+        light, dark = mix(T.paper, T.aged, .42), mix(T.paper, T.aged, .9 if T.torn else .7)
+        for i in range(n, 0, -1):
+            if T.torn:
+                base = 4 + i * 1.15 + rnd.uniform(0, 1.2)
+                stray = rnd.random() < .35                  # now and then a sheet pokes right out
+                wob = Wobble(rnd, 2.2, bumps=rnd.choice((1, 2)) if stray else rnd.choice((0, 0, 1)),
+                             bump_amp=rnd.uniform(18, 34) if stray else rnd.uniform(4, 9))
+                jitter = .6
+            else:
+                base, wob, jitter = 2 + i * 1.4, Wobble(rnd, 0), 0
+            fill = mix(light, dark, i / n)
+            p.setPen(QPen(mix(fill, QColor("#000000"), .28), .8))
+            p.setBrush(fill)
+            p.drawPath(path(offsets(base, wob, jitter)))
+        topo = offsets(4.5 if T.torn else 2.5, Wobble(rnd, 1.8 if T.torn else 0), .5 if T.torn else 0)
+        p.setPen(QPen(T.page_line, .8))
+        p.setBrush(mix(T.paper, T.aged, .58))
+        p.drawPath(path(topo))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(mix(T.paper, T.aged, .42))
+        p.drawPath(path(topo, .62))
+        p.setBrush(T.edge1)
+        p.drawPath(path(topo, .3))
+
+    def paint_ribbon(self, p):
+        T = self.app.T
+        rnd = random.Random(4)
+        x = self.right_rect.left() + 46
+        top = self.right_rect.bottom() - 4
+        bot = self.oy + self.H + self.ribbon_out - 14
+        rw, sway, hgt = 17, 10, bot - top
+        path = QPainterPath(QPointF(x, top))
+        path.lineTo(x + rw, top)
+        path.cubicTo(QPointF(x + rw + 1, top + hgt * .4), QPointF(x + rw + sway - 1, bot - hgt * .3),
+                     QPointF(x + rw + sway, bot))
+        path.lineTo(x + sway, bot + 1)
+        path.cubicTo(QPointF(x + sway - 1, bot - hgt * .3), QPointF(x + 1, top + hgt * .4), QPointF(x, top))
+        g = QLinearGradient(x, 0, x + rw + sway, 0)
+        g.setColorAt(0, shade(T.ribbon, .75))
+        g.setColorAt(.45, shade(T.ribbon, 1.15))
+        g.setColorAt(1, shade(T.ribbon, .7))
+        p.setPen(QPen(shade(T.ribbon, .55), .8))
+        p.setBrush(g)
+        p.drawPath(path)
+        for k in range(8):                                             # frayed end
+            fx = x + sway + rw * (k + .5) / 8
+            pen = QPen(rnd.choice((T.ribbon, shade(T.ribbon, .7), shade(T.ribbon, 1.2))), 1.3)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(fx, bot), QPointF(fx + rnd.uniform(-2, 2), bot + rnd.uniform(4, 11)))
+        self.ribbon_path = QPainterPath(path)
+        self.ribbon_path.addRect(QRectF(x + sway - 2, bot - 2, rw + 4, 14))
+
+    def tab_specs(self):
+        right = self.ox + self.W
+        th, gap = 110, 9
+        y = self.oy + self.m + 34
+        for i, (key, label) in enumerate(SECTIONS):
+            active = key == self.mode
+            ext = self.tab_out - (0 if active else 8) + (3 if self.hover == ("tab", key) and not active else 0)
+            yield key, label, self.app.T.tabs[i], QRectF(right - 30, y + i * (th + gap), 30 + ext, th), ext
+
+    def controls(self):
+        cy = self.oy + 18
+        return [("close", QPointF(self.ox + self.W - self.m - 8, cy), self.app.on_close),
+                ("min", QPointF(self.ox + self.W - self.m - 32, cy), self.app.minimize_book)]
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(AA)
+        p.drawPixmap(0, 0, self.shadow)
+        T, f = self.app.T, self.app.fonts
+        right = self.ox + self.W
+        for key, label, col, rect, ext in self.tab_specs():          # tabs tuck under the cover
+            if key != self.mode:
+                col = mix(col, T.edge, .3)
+            g = QLinearGradient(rect.left(), 0, rect.right(), 0)
+            g.setColorAt(0, shade(col, .8))
+            g.setColorAt(.6, col)
+            g.setColorAt(1, shade(col, .88))
+            p.setPen(QPen(shade(col, .55), 1))
+            p.setBrush(g)
+            p.drawRoundedRect(rect, 8, 8)
+            if T.cafe:                                                # striped, like washi tape
+                p.save()
+                clip = QPainterPath()
+                clip.addRoundedRect(rect, 8, 8)
+                p.setClipPath(clip)
+                p.setPen(QPen(qc("#ffffff", 40), 3.5))
+                yy = rect.top() - rect.width()
+                while yy < rect.bottom():
+                    p.drawLine(QPointF(rect.left(), yy + rect.width()), QPointF(rect.right(), yy))
+                    yy += 9
+                p.restore()
+            else:
+                pen = QPen(qc(mix(col, QColor("#f3e6c8"), .45), 200), 1.1)
+                pen.setDashPattern([3, 2.5])
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(rect.adjusted(4, 4, -4, -4), 6, 6)
+            p.save()
+            # centre the label on the actual letter shapes (not the font's line box), in the part
+            # of the tab you can see between the cover's edge and the stitched border
+            glyphs = QPainterPath()
+            glyphs.addText(0, 0, f.tab, label)
+            box = glyphs.boundingRect()
+            p.translate(right + (ext - 2) / 2 - 1.5, rect.center().y() + 3)
+            p.rotate(90)
+            p.translate(-box.center())
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#f6ead0") if key == self.mode else mix(QColor("#f6ead0"), col, .3))
+            p.drawPath(glyphs)
+            p.restore()
+        p.drawPixmap(0, 0, self.chrome)
+        for key, c, _ in self.controls():                             # brass buttons
+            hot = self.hover == ("ctl", key)
+            rg = QRadialGradient(c + QPointF(-2, -2), 9)
+            rg.setColorAt(0, shade(T.brass, 1.45 if hot else 1.3))
+            rg.setColorAt(1, shade(T.brass, .8))
+            p.setPen(QPen(T.edge, 1.2))
+            p.setBrush(rg)
+            p.drawEllipse(c, 7.5, 7.5)
+            pen = QPen(T.edge, 1.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            if key == "close":
+                p.drawLine(c + QPointF(-2.6, -2.6), c + QPointF(2.6, 2.6))
+                p.drawLine(c + QPointF(-2.6, 2.6), c + QPointF(2.6, -2.6))
+            else:
+                p.drawLine(c + QPointF(-3, 0), c + QPointF(3, 0))
+        p.end()
+
+    # -- mouse on the cover
+    def hit(self, pos):
+        for key, c, fn in self.controls():
+            if math.hypot(pos.x() - c.x(), pos.y() - c.y()) < 10:
+                return ("ctl", key), fn
+        right = self.ox + self.W
+        for key, _, _, rect, ext in self.tab_specs():
+            if QRectF(right - 2, rect.top(), ext + 2, rect.height()).contains(pos):
+                return ("tab", key), lambda k=key: self.goto_mode(k)
+        if self.ribbon_path.contains(pos):
+            return ("ribbon", None), self.go_today
+        return None, None
+
+    def mousePressEvent(self, e):
+        if self.flipping:
+            return
+        key, fn = self.hit(e.position())
+        if e.button() == Qt.MouseButton.RightButton:
+            m = QMenu(self)
+            m.addAction("Go to today", self.go_today)
+            m.addAction("New sticky note", self.app.new_note)
+            m.addSeparator()
+            m.addAction("Minimize", self.app.minimize_book)
+            m.addAction("Close book", self.app.on_close)
+            m.addAction("Quit My Journal", self.app.quit)
+            m.exec(e.globalPosition().toPoint())
+        elif fn:
+            fn()
+        elif e.button() == Qt.MouseButton.LeftButton and self.windowHandle():
+            self.windowHandle().startSystemMove()
+
+    def mouseMoveEvent(self, e):
+        key, _ = self.hit(e.position())
+        if key != self.hover:
+            self.hover = key
+            self.update()
+            if key == ("ribbon", None):
+                QToolTip.showText(e.globalPosition().toPoint(), "Bookmark: back to today's page", self)
+            else:
+                QToolTip.hideText()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if key else Qt.CursorShape.ArrowCursor)
+
+    def leaveEvent(self, e):
+        if self.hover:
+            self.hover = None
+            self.update()
+
+    def moveEvent(self, e):
+        self.app.settings["book_pos"] = [self.x(), self.y()]
+        self.app.schedule_save()
+
+    def closeEvent(self, e):
+        if self.app.quitting:
+            e.accept()
+            return
+        e.ignore()
+        self.app.on_close()
+
+    # -- pages
+    def content_for(self, page):
+        mode = self.mode
+        if mode == "journal":
+            no = self.page_on(page.side)
+            if no <= 0:
+                return FlyleafContent(page)
+            turn = None
+            if page.side == self.side_turning(1):
+                turn = 1
+            elif page.side == self.side_turning(-1) and self.spread > self.base():
+                turn = -1
+            return JournalContent(page, self.date_for(no), no, turn)
+        left = page.side == "left"
+        if mode == "todo":
+            return TodoContent(page) if left else DoneContent(page)
+        if mode == "notes":
+            return PadsContent(page) if left else NoteListContent(page)
+        if mode == "passwords":
+            return PasswordListContent(page) if left else PasswordDetailContent(page)
+        return SettingsContent(page) if left else AboutContent(page)
+
+    def render_spread(self):
+        for page in (self.left, self.right):
+            page.set_content(self.content_for(page))
+
+    def flip(self, direction, change=None, after=None):
+        if self.flipping:
+            return
+        if change is None:
+            if direction < 0 and self.spread <= self.base():
+                return                                  # already at the front of the book
+
+            def change():
+                self.spread += 2 * direction
+        self.flipping = True
+        src = self.left if self.side_turning(direction) == "left" else self.right
+        dst = self.right if src is self.left else self.left
+        old_src, old_dst = src.grab(), dst.grab()
+        change()
+        self.update()
+        self.render_spread()
+        new_dst = dst.grab()
+        self.app.sounds.play("page")
+        self.overlay.start(src, dst, old_src, old_dst, new_dst, after)
+
+    def goto_mode(self, key):
+        if self.flipping or key == self.mode:
+            return
+        order = [k for k, _ in SECTIONS]
+        d = 1 if order.index(key) > order.index(self.mode) else -1
+        after = self.focus_default
+        if key == "passwords":
+            # once the page turn has fully finished: a box opened inside it would never fade in
+            after = lambda: (self.focus_default(), QTimer.singleShot(0, self.app.passwords_opened))
+        self.flip(d, lambda: setattr(self, "mode", key), after=after)
+
+    def go_today(self):
+        target = self.spread_for(dt.date.today())
+        if self.mode == "journal" and self.spread == target:
+            QToolTip.showText(QCursor.pos(), "You're already on today's page", self)
+            self.focus_default()
+            return
+        d = -1 if self.mode != "journal" else (1 if target > self.spread else -1)
+
+        def change():
+            self.mode = "journal"
+            self.spread = target
+
+        self.flip(d, change, after=self.focus_default)
+
+    def focus_default(self):
+        if self.mode == "journal":
+            key = f"journal:{dt.date.today().isoformat()}"
+            for page in (self.left, self.right):
+                if getattr(page.content, "key", None) == key:
+                    page.content.focus()
+                    return
+        elif self.mode in ("todo", "passwords"):
+            self.left.content.focus()
+
+    def retheme(self):
+        self.build_chrome()
+        for page in (self.left, self.right):
+            page.invalidate()
+        self.render_spread()
+        self.update()
+
+    # -- to-do actions
+    def todos_changed(self, focus=False):
+        self.app.schedule_save()
+        self.render_spread()
+        if focus:
+            self.left.content.focus()
+
+    def toggle_todo(self, t):
+        t["done"] = not t["done"]
+        self.todos_changed()
+
+    def delete_todo(self, t):
+        if t in self.app.store.todos:
+            self.app.store.todos.remove(t)
+        self.todos_changed()
+
+    def add_todo(self):
+        text = self.new_task_draft.strip()
+        if not text:
+            return
+        self.app.store.todos.append({"id": new_id(), "text": text, "done": False,
+                                     "created": dt.datetime.now().isoformat()})
+        self.new_task_draft = ""
+        self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
+        self.vault_sel = None
+        self.vault_show = False
+        self.todos_changed(focus=True)
+
+    def clear_done(self):
+        self.app.store.todos[:] = [t for t in self.app.store.todos if not t["done"]]
+        self.todos_changed()
+
+    def notes_changed(self):
+        if self.mode in ("notes", "settings"):
+            self._notes_timer.start()
+
+    def _render_notes(self):
+        if self.mode in ("notes", "settings") and not self.flipping:
+            self.render_spread()
+
+
+# ---------------------------------------------------------------- a sticky note on the desktop
+def paint_icon(p, key, c, ink, on, T):
+    """Small hand-drawn icons for a sticky note's buttons, in the theme's ink."""
+    pen = QPen(ink, 1.6)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    x, y = c.x(), c.y()
+    if key == "new":
+        p.drawLine(QPointF(x - 5, y), QPointF(x + 5, y))
+        p.drawLine(QPointF(x, y - 5), QPointF(x, y + 5))
+    elif key == "close":
+        p.drawLine(QPointF(x - 4, y - 4), QPointF(x + 4, y + 4))
+        p.drawLine(QPointF(x - 4, y + 4), QPointF(x + 4, y - 4))
+    elif key == "hide":
+        p.drawLine(QPointF(x - 5, y + 1), QPointF(x + 5, y + 1))
+    elif key == "pin":                                    # a push-pin, filled in when pinned
+        p.save()
+        p.translate(x, y)
+        p.rotate(35)
+        head = QPainterPath(QPointF(-4, -6))
+        head.lineTo(4, -6)
+        head.lineTo(3, -1)
+        head.lineTo(5, 1)
+        head.lineTo(-5, 1)
+        head.lineTo(-3, -1)
+        head.closeSubpath()
+        p.setBrush(T.red if on else Qt.BrushStyle.NoBrush)
+        p.drawPath(head)
+        p.drawLine(QPointF(0, 1), QPointF(0, 7))
+        p.restore()
+    elif key == "color":                                  # three little dots of colour
+        for i, col in enumerate(list(NOTE_COLORS.values())[:3]):
+            a = math.radians(-90 + i * 120)
+            p.setBrush(QColor(col))
+            p.setPen(QPen(ink, 1))
+            p.drawEllipse(QPointF(x + math.cos(a) * 3.6, y + math.sin(a) * 3.6), 2.6, 2.6)
+    elif key == "book":                                   # an open book
+        left = QPainterPath(QPointF(x, y - 3))
+        left.quadTo(QPointF(x - 3, y - 5), QPointF(x - 6, y - 4))
+        left.lineTo(x - 6, y + 4)
+        left.quadTo(QPointF(x - 3, y + 3), QPointF(x, y + 5))
+        p.drawPath(left)
+        p.drawPath(QTransform(-1, 0, 0, 1, 2 * x, 0).map(left))
+        p.drawLine(QPointF(x, y - 3), QPointF(x, y + 5))
+
+
+class NotePaper:
+    """The theme's sticky-note paper, shared by the desktop notes and the app's pop-up boxes.
+    Needs self.paper() (the paper's rect) and self.paper_seed() (keeps its torn edge the same)."""
+
+    def soft_shadow(self, p, path, steps=8, strength=10):
+        for i in range(steps):
+            p.fillPath(path.translated(0, 2 + i * .9), qc("#000000", max(1, strength - i * strength / steps)))
+
+    def paint_classic(self, p, T, c):
+        """A crisp note card with a fine double border, its bottom corners lifting a little,
+        held by a gold paper clip."""
+        r = self.paper()
+        for cx in (r.left() + 14, r.right() - 14):                 # shadows under the lifted corners
+            g = QRadialGradient(QPointF(cx, r.bottom() - 2), 24)
+            g.setColorAt(0, qc("#000000", 45))
+            g.setColorAt(1, qc("#000000", 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(cx, r.bottom() - 2), 24, 8)
+        card = QPainterPath()
+        card.addRoundedRect(r, 2, 2)
+        self.soft_shadow(p, card, 6, 7)
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())
+        g.setColorAt(0, shade(c, 1.05))
+        g.setColorAt(1, shade(c, .95))
+        p.fillPath(card, g)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(qc(shade(c, .7), 150), 1))                   # fine double border
+        p.drawRect(r.adjusted(4.5, 4.5, -4.5, -4.5))
+        p.setPen(QPen(qc(shade(c, .7), 90), .8))
+        p.drawRect(r.adjusted(7.5, 7.5, -7.5, -7.5))
+        self.paint_clip(p, T, r.left() + 46, r.top() - 11)
+
+    def paint_clip(self, p, T, x, y):
+        clip = QPainterPath(QPointF(5, 12))
+        clip.lineTo(5, 32)
+        clip.arcTo(QRectF(5, 29, 6, 6), 180, 180)
+        clip.lineTo(11, 5)
+        clip.arcTo(QRectF(1, 0, 10, 10), 0, 180)
+        clip.lineTo(1, 35)
+        clip.arcTo(QRectF(1, 29, 12, 12), 180, 180)
+        clip.lineTo(13, 16)
+        p.save()
+        p.translate(x, y)
+        p.rotate(-6)
+        for path, col, width in ((clip.translated(1, 1.5), qc("#000000", 60), 2.6),
+                                 (clip, shade(T.brass, .7), 2.6), (clip, shade(T.brass, 1.25), 1.3)):
+            pen = QPen(col, width)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+        p.restore()
+
+    def paint_rustic(self, p, T, c):
+        """A torn scrap of parchment pinned by a brass tack, in the same paper and shading as the pages."""
+        r = self.paper()
+        rnd = random.Random(self.paper_seed())
+        pts = rounded_path(r.left() + 2, r.top() + 2, r.right() - 2, r.bottom() - 2, 5, 3)
+        wob = Wobble(rnd, 1.8, bumps=6, bump_amp=-3.5)
+        n = len(pts)
+        scrap = make_path([(x + nx * wob(i / n), y + ny * wob(i / n)) for i, (x, y, nx, ny) in enumerate(pts)])
+        self.soft_shadow(p, scrap, 8, 12)
+        cream = c == QColor(T.paper)
+        light = QColor(T.paper_light) if cream else mix(c, T.paper_light, .45)
+        edge = mix(c, T.aged, .28)                                 # as T.edge1 is for the pages
+        rg = QRadialGradient(QPointF(r.center().x(), r.top() + r.height() * .42), max(r.width(), r.height()) * .8)
+        rg.setColorAt(0, light)                                    # shaded exactly like a page
+        rg.setColorAt(.65, c)
+        rg.setColorAt(1, mix(c, T.aged, .14))
+        p.fillPath(scrap, rg)
+        p.save()
+        p.setClipPath(scrap)
+        for (x0, y0, x1, y1), band in (((0, r.top(), 0, r.top() + 18), QRectF(r.left(), r.top(), r.width(), 18)),
+                                       ((0, r.bottom(), 0, r.bottom() - 18), QRectF(r.left(), r.bottom() - 18, r.width(), 18)),
+                                       ((r.left(), 0, r.left() + 24, 0), QRectF(r.left(), r.top(), 24, r.height())),
+                                       ((r.right(), 0, r.right() - 24, 0), QRectF(r.right() - 24, r.top(), 24, r.height()))):
+            g = QLinearGradient(x0, y0, x1, y1)                    # the darker, aged band at the page edges
+            g.setColorAt(0, qc(edge, 255))
+            g.setColorAt(1, qc(edge, 0))
+            p.fillRect(band, g)
+        p.fillRect(r.adjusted(-4, -4, 4, 4), qc(T.aged, 26))       # a touch darker overall
+        p.restore()
+        p.setPen(QPen(qc(T.page_line, 160), .8))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(scrap)
+        paint_tack(p, T, r.center().x(), r.top() + 2)
+
+    def paint_cafe(self, p, T, c):
+        r = self.paper()
+        card = QPainterPath()
+        card.addRoundedRect(r, 4, 4)
+        self.soft_shadow(p, card)
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())
+        g.setColorAt(0, shade(c, 1.04))
+        g.setColorAt(1, shade(c, .96))
+        p.fillPath(card, g)
+        pen = QPen(qc(shade(c, .62), 150), 1.1)                    # stitched border
+        pen.setDashPattern([3, 3])
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r.adjusted(6, 6, -6, -6), 3, 3)
+        seed = sum(map(ord, self.paper_seed()))
+        tape = T.tabs[seed % 3]
+        paint_washi_strip(p, r.left() + 10, r.top() + 2, 54, 17, -38, tape, seed % 2 == 0, seed)
+        paint_washi_strip(p, r.right() - 10, r.top() + 2, 54, 17, 38, tape, seed % 2 == 0, seed + 1)
+
+
+
+class StickyNote(NotePaper, QWidget):
+    """A note on your desktop, dressed to match the journal's theme:
+    Classic is a neat ruled note with a curled corner, Rustic a torn scrap of parchment held by a
+    brass tack, and the Café a stitched card stuck down with washi tape."""
+    M, BAR = 16, 30
+    BUTTONS = ("close", "hide", "pin", "color", "book")
+
+    def __init__(self, app, note):
+        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+        if note.get("pinned"):
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setMouseTracking(True)
+        self.setWindowTitle("Sticky note")
+        self.setWindowIcon(app.icon)
+        self.app, self.note = app, note
+        self.hover = None
+        self._ready = False
+        M = self.M
+        self.edit = QPlainTextEdit(self)
+        self.edit.setFrameShape(QFrame.Shape.NoFrame)
+        self.edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.edit.viewport().setAutoFillBackground(False)
+        self.edit.setPlainText(note.get("text", ""))
+        self.edit.textChanged.connect(self._typed)
+        self.grip = QSizeGrip(self)
+        self.grip.setFixedSize(18, 18)
+        self.grip.setStyleSheet("background: transparent;")
+        self.setMinimumSize(170 + 2 * M, 130 + 2 * M)
+        self.apply_theme()
+        x, y = note.get("x", 100), note.get("y", 100)
+        w, h = note.get("w", NOTE_SIZE[0]), note.get("h", NOTE_SIZE[1])
+        if not QGuiApplication.screenAt(QPoint(x + 20, y + 10)):
+            x, y = app.default_note_position()
+        self.setGeometry(x - M, y - M, w + 2 * M, h + 2 * M)
+        self._ready = True
+
+    def apply_theme(self):
+        T, f = self.app.T, self.app.fonts
+        self.edit.setFont(f.note_cafe if T.cafe else f.note)
+        sel = qc(T.ink, 45)
+        self.edit.setStyleSheet(
+            f"QPlainTextEdit {{ background: transparent; border: none; color: {T.ink.name()};"
+            f" selection-background-color: rgba({sel.red()},{sel.green()},{sel.blue()},45); selection-color: {T.ink.name()}; }}")
+        self.place_edit()
+        self.update()
+
+    def paper(self):
+        M = self.M
+        return QRectF(M, M, self.width() - 2 * M, self.height() - 2 * M)
+
+    def paper_seed(self):
+        return self.note["id"]
+
+    def buttons(self):
+        r, s = self.paper(), 24
+        T = self.app.T
+        top = r.top() + (4 if T.cafe else 10)
+        out = [("new", QRectF(r.left() + 6, top, s, s))]
+        for i, key in enumerate(self.BUTTONS):
+            out.append((key, QRectF(r.right() - 6 - (i + 1) * s, top, s, s)))
+        return out
+
+    def resizeEvent(self, e):
+        self.place_edit()
+        self._store()
+
+    def place_edit(self):
+        r = self.paper()
+        T = self.app.T
+        pad = 8 if T.cafe else 13
+        top = self.BAR + (4 if T.cafe else 9)
+        self.edit.setGeometry(int(r.x() + pad), int(r.y() + top), int(r.width() - 2 * pad),
+                              int(r.height() - top - 18))
+        self.grip.move(int(r.right() - 18), int(r.bottom() - 18))
+
+    def moveEvent(self, e):
+        self._store()
+
+    def _store(self):
+        if not self._ready:
+            return
+        g, M = self.geometry(), self.M
+        self.note.update(x=g.x() + M, y=g.y() + M, w=g.width() - 2 * M, h=g.height() - 2 * M)
+        self.app.schedule_save()
+
+    def _typed(self):
+        self.note["text"] = self.edit.toPlainText()
+        self.app.note_changed()
+
+    # -- drawing
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(AA)
+        T = self.app.T
+        c = note_tint(T, self.note["color"])
+        if T.torn:
+            self.paint_rustic(p, T, c)
+        elif T.cafe:
+            self.paint_cafe(p, T, c)
+        else:
+            self.paint_classic(p, T, c)
+        self.paint_buttons(p, T, c)
+        p.end()
+
+    def paint_buttons(self, p, T, c):
+        ink = qc(T.ink, 190)
+        for key, br in self.buttons():
+            on = key == "pin" and self.note.get("pinned")
+            if self.hover == key or on:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qc(shade(c, .78), 150 if self.hover == key else 110))
+                p.drawEllipse(br.adjusted(2, 2, -2, -2))
+            paint_icon(p, key, br.center(), ink, on, T)
+
+    def button_at(self, pos):
+        return next((k for k, br in self.buttons() if br.contains(pos)), None)
+
+    def mousePressEvent(self, e):
+        key = self.button_at(e.position())
+        if key:
+            self.press_button(key, e)
+        elif e.button() == Qt.MouseButton.LeftButton and e.position().y() < self.M + self.BAR and self.windowHandle():
+            self.windowHandle().startSystemMove()
+
+    def mouseMoveEvent(self, e):
+        key = self.button_at(e.position())
+        if key != self.hover:
+            self.hover = key
+            self.update()
+        in_bar = e.position().y() < self.M + self.BAR
+        self.setCursor(Qt.CursorShape.PointingHandCursor if key else
+                       Qt.CursorShape.SizeAllCursor if in_bar else Qt.CursorShape.ArrowCursor)
+
+    def leaveEvent(self, e):
+        self.hover = None
+        self.update()
+
+    def closeEvent(self, e):
+        if self.app.quitting:          # quitting: the note stays open for next time
+            e.accept()
+            return
+        e.ignore()
+        self.app.hide_note(self.note)
+
+    def press_button(self, key, e):
+        app, note = self.app, self.note
+        if key == "new":
+            app.new_note(note["color"], near=note)
+        elif key == "close":
+            app.delete_note(note)
+        elif key == "hide":
+            app.hide_note(note)
+        elif key == "pin":
+            note["pinned"] = not note.get("pinned")
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, note["pinned"])
+            self.show()
+            app.note_changed()
+        elif key == "color":
+            m = QMenu(self)
+            for name, col in NOTE_COLORS.items():
+                pm = QPixmap(14, 14)
+                pm.fill(QColor(col))
+                m.addAction(QIcon(pm), name, lambda col=col: self.set_color(col))
+            m.exec(e.globalPosition().toPoint())
+        elif key == "book":
+            app.show_main()
+
+    def set_color(self, col):
+        self.note["color"] = col
+        self.update()
+        self.app.note_changed()
+
+
+class ConfirmBox(NotePaper, QDialog):
+    """A question (or just a message) on a slip of the theme's note paper, with a little pop as it appears."""
+    M, W, PAD = 18, 420, 30
+
+    def __init__(self, app, parent, title, text, yes, no):
+        super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
+        self.setMouseTracking(True)
+        self.setWindowTitle(title)
+        self.app, self.title, self.text = app, title, text
+        self.labels = {k: v for k, v in (("yes", yes), ("no", no)) if v}
+        self.hover = None
+        self.focus_key = "no"                      # the safe answer is the default
+        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
+        self.text_h = QFontMetricsF(app.fonts.hand).boundingRect(QRectF(0, 0, self.W - 2 * self.PAD, 4000), flags, text).height()
+        self.body_top = 38 + QFontMetricsF(self.head_font()).height()
+        self.H = int(self.body_top + self.text_h + 26 + 58 + self.extra_height())
+        self.setFixedSize(self.W + 2 * self.M, self.H + 2 * self.M)
+        host = parent.frameGeometry() if parent and parent.isVisible() else \
+            QGuiApplication.primaryScreen().availableGeometry()
+        self.move(host.center() - self.rect().center())
+        self.setWindowOpacity(0.0)
+        self.fade = QVariantAnimation(self)
+        self.fade.setDuration(140)
+        self.fade.setStartValue(0.0)
+        self.fade.setEndValue(1.0)
+        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.fade.valueChanged.connect(self.setWindowOpacity)
+
+    @classmethod
+    def ask(cls, app, parent, title, text, yes="Yes", no="Cancel"):
+        box = cls(app, parent, title, text, yes, no)
+        return box.exec() == QDialog.DialogCode.Accepted
+
+    @classmethod
+    def tell(cls, app, parent, title, text, ok="OK"):
+        cls(app, parent, title, text, None, ok).exec()
+
+    def extra_height(self):
+        return 0
+
+    def paint_extra(self, p, r):
+        pass
+
+    def head_font(self):
+        T = self.app.T
+        head = QFont(self.app.fonts.head(T))
+        head.setPointSizeF(head.pointSizeF() * (.8 if not T.cafe else .95))
+        while QFontMetricsF(head).horizontalAdvance(self.title) > self.W - 2 * self.PAD and head.pointSizeF() > 10:
+            head.setPointSizeF(head.pointSizeF() - .5)       # keep the heading inside the paper
+        return head
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.app.sounds.play("pop")
+        self.fade.start()
+        QTimer.singleShot(400, lambda: self.setWindowOpacity(1.0))   # never left invisible, whatever opened it
+        self.raise_()
+        self.activateWindow()
+        if sys.platform == "win32":                  # e.g. asked for from the browser: in front of it
+            try:
+                ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
+            except Exception:
+                pass
+
+    def paper(self):
+        M = self.M
+        return QRectF(M, M, self.W, self.H)
+
+    def paper_seed(self):
+        return "confirm"
+
+    def buttons(self):
+        r, T, f = self.paper(), self.app.T, self.app.fonts
+        fm = QFontMetricsF(f.hand)
+        out, x = [], r.right() - 24
+        for key in [k for k in ("yes", "no") if k in self.labels]:   # right to left: the risky one at the far end
+            w = fm.horizontalAdvance(self.labels[key]) + 34
+            out.append((key, QRectF(x - w, r.bottom() - 58, w, 34)))
+            x -= w + 12
+        return out
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(AA)
+        T, f = self.app.T, self.app.fonts
+        c = note_tint(T, NOTE_COLORS["Cream"])
+        if T.torn:
+            self.paint_rustic(p, T, c)
+        elif T.cafe:
+            self.paint_cafe(p, T, c)
+        else:
+            self.paint_classic(p, T, c)
+        r = self.paper()
+        pad = self.PAD
+        head = self.head_font()
+        p.setFont(head)
+        p.setPen(T.ink)
+        fm = QFontMetricsF(head)
+        p.drawText(QPointF(r.left() + pad, r.top() + 30 + fm.ascent()), self.title)
+        p.setFont(f.hand)
+        p.setPen(qc(T.ink, 220))
+        body = QRectF(r.left() + pad, r.top() + 38 + fm.height(), r.width() - 2 * pad, r.height())
+        p.drawText(body, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, self.text)
+        self.paint_extra(p, r)
+        for key, br in self.buttons():
+            hot = self.hover == key
+            if key == "yes":                        # the destructive one, in the theme's red ink
+                fill = shade(T.red, .88) if hot else T.red
+                p.setPen(QPen(shade(T.red, .7), 1))
+                p.setBrush(fill)
+                p.drawRoundedRect(br, 8 if T.cafe else 4, 8 if T.cafe else 4)
+                p.setPen(QColor(T.paper_light))
+            else:
+                p.setPen(QPen(qc(T.ink, 150 if hot else 90), 1.2))
+                p.setBrush(qc(T.ink, 22) if hot else Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(br, 8 if T.cafe else 4, 8 if T.cafe else 4)
+                p.setPen(T.ink)
+            if self.focus_key == key:               # which answer Enter picks
+                pen = QPen(qc(T.ink, 120), 1)
+                pen.setDashPattern([2, 2])
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(br.adjusted(-4, -4, 4, 4), 10 if T.cafe else 6, 10 if T.cafe else 6)
+                p.setPen(QColor(T.paper_light) if key == "yes" else T.ink)
+            p.drawText(br, CENTER, self.labels[key])
+        p.end()
+
+    def button_at(self, pos):
+        return next((k for k, br in self.buttons() if br.contains(pos)), None)
+
+    def mouseMoveEvent(self, e):
+        key = self.button_at(e.position())
+        if key != self.hover:
+            self.hover = key
+            self.update()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if key else Qt.CursorShape.ArrowCursor)
+
+    def leaveEvent(self, e):
+        self.hover = None
+        self.update()
+
+    def mousePressEvent(self, e):
+        key = self.button_at(e.position())
+        if key == "yes":
+            self.accept()
+        elif key == "no":
+            self.reject()
+        elif e.button() == Qt.MouseButton.LeftButton and self.windowHandle():
+            self.windowHandle().startSystemMove()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.accept() if self.focus_key == "yes" else self.reject()
+        elif k in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Left, Qt.Key.Key_Right):
+            if "yes" in self.labels:
+                self.focus_key = "yes" if self.focus_key == "no" else "no"
+                self.update()
+        elif k == Qt.Key.Key_Escape:
+            self.reject()
+
+    def focusNextPrevChild(self, nxt):
+        return False                                # let Tab switch between the two answers
+
+
+class PasswordBox(ConfirmBox):
+    """A ConfirmBox with password boxes written onto the paper. check(values) returns a problem to
+    show, or None to close; the box stays open until the answer is right or it's cancelled."""
+    ROW = 46
+
+    def __init__(self, app, parent, title, text, fields, check, yes, no="Cancel"):
+        self.n_fields = len(fields)
+        super().__init__(app, parent, title, text, yes, no)
+        self.check, self.error, self.values = check, "", None
+        self.focus_key = "yes"                     # Enter goes ahead once you've typed it
+        self.fields = []
+        for hint in fields:
+            ed = PaperLineEdit(self, app, placeholder=hint)
+            ed.setEchoMode(QLineEdit.EchoMode.Password)
+            ed.textEdited.connect(self.clear_error)
+            self.fields.append(ed)
+        r = self.paper()
+        for i, ed in enumerate(self.fields):
+            ed.place(r.left() + self.PAD, self.field_baseline(i), r.width() - 2 * self.PAD)
+
+    @classmethod
+    def get(cls, app, parent, title, text, fields, check, yes="OK", no="Cancel"):
+        box = cls(app, parent, title, text, fields, check, yes, no)
+        return box.values if box.exec() == QDialog.DialogCode.Accepted else None
+
+    def extra_height(self):
+        return self.n_fields * self.ROW + 22
+
+    def field_baseline(self, i):
+        return self.paper().top() + self.body_top + self.text_h + 34 + i * self.ROW
+
+    def paint_extra(self, p, r):
+        T, f = self.app.T, self.app.fonts
+        for i, ed in enumerate(self.fields):
+            y = self.field_baseline(i) + 7
+            p.setPen(QPen(qc(T.ink, 170 if ed.hasFocus() else 90), 1))
+            p.drawLine(QPointF(r.left() + self.PAD, y), QPointF(r.right() - self.PAD, y))
+        if self.error:
+            p.setFont(f.hand_small)
+            p.setPen(T.red)
+            p.drawText(QPointF(r.left() + self.PAD, self.field_baseline(self.n_fields - 1) + 32), self.error)
+
+    def clear_error(self):
+        if self.error:
+            self.error = ""
+            self.update()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.fields[0].setFocus()
+
+    def try_accept(self):
+        values = [ed.text() for ed in self.fields]
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            problem = self.check(values)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem:
+            self.error = problem
+            self.fields[0].setFocus()
+            self.fields[0].selectAll()
+            self.update()
+            return
+        self.values = values
+        self.accept()
+
+    def mousePressEvent(self, e):
+        if self.button_at(e.position()) == "yes":
+            self.try_accept()
+        else:
+            super().mousePressEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.try_accept()
+        elif e.key() == Qt.Key.Key_Escape:
+            self.reject()
+
+    def focusNextPrevChild(self, nxt):
+        ok = QDialog.focusNextPrevChild(self, nxt)  # Tab moves between the password boxes
+        self.update()
+        return ok
+
+
+# ---------------------------------------------------------------- sounds
+class Sounds(QObject):
+    """Key sounds for typing anywhere in the app, and the swish of a turning page."""
+    COPIES = 3            # the same sound can overlap itself when you type fast
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.effects = {}
+        self.turn = 0
+        self.last = 0.0
+        if QSoundEffect is None:
+            return
+        folder = os.path.join(RES_DIR, "sounds")          # keystrokes cut from a real typing recording
+        files = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+        for kind in ("key", "space", "enter", "page", "pop"):
+            for name in files:
+                if not (name.startswith(kind) and name.endswith(".wav")):
+                    continue
+                path = os.path.join(folder, name)
+                for _ in range(self.COPIES):
+                    fx = QSoundEffect(self)
+                    fx.setSource(QUrl.fromLocalFile(path))
+                    self.effects.setdefault(kind, []).append(fx)
+
+    def play(self, kind, preview=False):
+        pool = self.effects.get(kind)
+        if not pool:
+            return
+        if kind == "page":
+            if not self.app.settings.get("page_sound", True):
+                return
+        elif kind == "pop":                         # quiet only when every sound is switched off
+            if not (self.app.settings.get("page_sound", True) or self.app.settings.get("typing_sounds", True)):
+                return
+        else:
+            if not (preview or self.app.settings.get("typing_sounds", True)):
+                return
+            now = time.monotonic()
+            if now - self.last < .018:
+                return
+            self.last = now
+        free = [fx for fx in pool if not fx.isPlaying()] or pool
+        fx = random.choice(free)
+        loud = {"page": .55, "pop": .7}.get(kind) or random.uniform(.6, .8)
+        fx.setVolume(self.app.settings.get("volume", .6) * loud)
+        fx.play()
+
+    def eventFilter(self, obj, e):
+        if (e.type() == QEvent.Type.KeyPress
+                and isinstance(obj, (QTextEdit, QPlainTextEdit, QLineEdit)) and not obj.isReadOnly()):
+            key = e.key()
+            ctrl = e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.play("enter")
+            elif key == Qt.Key.Key_Space:
+                self.play("space")
+            elif key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) or (e.text() and e.text().isprintable() and not ctrl):
+                self.play("key")
+        return False
+
+
+# ---------------------------------------------------------------- the app
+def make_icon(size=64, image=False):
+    pm = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied) if image else QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHints(AA)
+    p.scale(size / 64, size / 64)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#5b2f22"))
+    p.drawRoundedRect(QRectF(6, 4, 52, 56), 7, 7)
+    p.setBrush(QColor("#fbf6e9"))
+    p.drawRoundedRect(QRectF(12, 9, 42, 46), 3, 3)
+    p.setPen(QPen(QColor("#b9cbe0"), 2))
+    for y in (22, 30, 38, 46):
+        p.drawLine(18, y, 48, y)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#9b1d2a"))
+    p.drawPolygon(QPolygonF([QPointF(40, 4), QPointF(47, 4), QPointF(47, 24), QPointF(43.5, 20), QPointF(40, 24)]))
+    p.end()
+    return pm if image else QIcon(pm)
+
+
+class App:
+    def __init__(self, qapp, startup=False):
+        self.qapp = qapp
+        self.quitting = False
+        qapp.setQuitOnLastWindowClosed(False)
+        self.store = Store(DATA_PATH, LEGACY_PATH)
+        self.settings = self.store.settings
+        self.T = Theme(self.settings["theme"])
+        self.fonts = Fonts()
+        self.line_h = round(QFontMetricsF(self.fonts.hand).lineSpacing()) + 3
+        self.base = measure_baseline(self.fonts.hand, self.line_h)
+        self.icon = make_icon()
+        qapp.setWindowIcon(self.icon)
+        self.sounds = Sounds(self)
+        qapp.installEventFilter(self.sounds)
+        if self.store.needs_password:
+            if not PasswordBox.get(self, None, "My Journal is locked", "Type your password to open your journal.",
+                                   ["password"], lambda v: self.store.unlock(v[0]), yes="Open", no="Quit"):
+                raise SystemExit(0)
+            self.T = Theme(self.settings["theme"])
+        self.settings["ask_password"] = bool(self.store.pw_key)
+        if not self.store.pw_key:
+            self.settings["ask_on_open"] = False
+        self.book_locked = False                     # asks for the password before the book opens again
+        self.vault = None                            # Passwords, while unlocked: {key, salt, entries}
+        self.copied = None                           # what we put on the clipboard, to clear it again
+        self.asking = False
+        self.sticky = {}
+        self.save_timer = QTimer()
+        self.save_timer.setSingleShot(True)
+        self.save_timer.setInterval(600)
+        self.save_timer.timeout.connect(self.save_now)
+
+        self.book = BookWindow(self)
+        self.tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.make_tray()
+        if not (startup and self.tray):              # at sign-in, the book waits in the tray
+            self.book.show()
+        else:
+            self.book_locked = self.locks_on_open()
+        Autostart.apply(self.settings.get("autostart", True))   # keep the entry pointing at this copy
+        for note in self.store.notes:
+            if note.get("visible"):
+                self.sticky[note["id"]] = sn = StickyNote(self, note)
+                sn.show()
+        sc = QShortcut(QKeySequence("Ctrl+N"), self.book)
+        sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        sc.activated.connect(self.new_note)
+        QTimer.singleShot(200, self.book.focus_default)
+        self.autofill_start()
+        self.place_timer = QTimer()                  # notice the drive coming and going, and edits from other PCs
+        self.place_timer.setInterval(3000)
+        self.place_timer.timeout.connect(self.poll_place)
+        if self.store.place:
+            self.place_timer.start()
+            QTimer.singleShot(600, lambda: self.after_sync(False, False))
+        self.schedule_save()
+        if self.store.recovered_from:
+            where = self.store.recovered_from.replace("\\", "\\\u200b")   # let a long path wrap
+            if self.store.recovery == "locked":
+                ConfirmBox.tell(self, self.book, "This journal is locked",
+                                "Your journal was encrypted on a different PC or Windows account, so it can't be "
+                                f"opened here. It's been kept safe at:\n{where}\n\nTo get your pages back here, "
+                                "import a backup from Settings.")
+            else:
+                ConfirmBox.tell(self, self.book, "Your journal started fresh",
+                                f"Your saved data couldn't be read, so it was moved aside to:\n{where}")
+
+    def journal_start(self):
+        """Page 1 is the day the journal was started (or its earliest entry)."""
+        try:
+            start = dt.date.fromisoformat(self.settings["start_date"])
+        except (KeyError, ValueError):
+            start = dt.date.today()
+        for key in self.store.journal:
+            try:
+                start = min(start, dt.date.fromisoformat(key))
+            except ValueError:
+                pass
+        self.settings["start_date"] = start.isoformat()
+        return start
+
+    # -- settings
+    def set_theme(self, key):
+        if key == self.T.key:
+            return
+        self.settings["theme"] = key
+        self.T = Theme(key)
+        self.schedule_save()
+        self.book.retheme()
+        for sn in self.sticky.values():
+            sn.apply_theme()
+
+    def toggle_setting(self, key):
+        if key == "ask_password":
+            return self.set_ask_password(not self.store.pw_key)
+        if key == "ask_on_open":
+            on = not self.settings.get("ask_on_open")
+            if on and not self.store.pw_key and not self.set_ask_password(True):
+                return False                         # it needs a password: that was cancelled
+            self.settings["ask_on_open"] = on
+            self.schedule_save()
+            return on
+        self.settings[key] = not self.settings.get(key)
+        if key == "autostart" and not Autostart.apply(self.settings[key]):
+            self.settings[key] = not self.settings[key]
+            ConfirmBox.tell(self, self.book, "Couldn't change that",
+                            "Windows wouldn't let the journal change its start-up setting.")
+        if key in ("newest_first", "title_page"):
+            self.book.spread = self.book.spread_for(dt.date.today())
+        self.schedule_save()
+        self.book.left.update()
+        self.book.right.update()
+        return self.settings[key]
+
+    # -- your journal's password: one password for start-up, the folder and Passwords
+    def journal_pw(self):
+        """(salt, key) your journal's password makes, or None if it hasn't got one yet."""
+        st = self.store
+        if st.place and st.place.key:
+            return st.place.salt, st.place.key
+        if st.pw_key:
+            return st.pw_salt, st.pw_key
+        jp = self.settings.get("journal_pw")
+        try:
+            return base64.b64decode(jp["salt"]), base64.b64decode(jp["key"])
+        except (TypeError, KeyError, ValueError):
+            return None
+
+    def is_journal_pw(self, password):
+        jp = self.journal_pw()
+        if not jp:
+            return False
+        key = Vault.key_from(password, jp[0], Vault.KDF["n"], Vault.KDF["r"], Vault.KDF["p"])
+        return hmac.compare_digest(key, jp[1])
+
+    def remember_journal_pw(self, salt, key):
+        """Keep what's needed to check the password (not the password) inside the encrypted journal."""
+        self.settings["journal_pw"] = {"salt": base64.b64encode(salt).decode(), "key": base64.b64encode(key).decode()}
+
+    def ask_journal_pw(self, title, text, yes):
+        """Your journal's password, typed (and checked), or chosen if it hasn't got one yet. None if cancelled."""
+        if self.journal_pw():
+            vals = PasswordBox.get(self, self.book, title, text + " Type your journal's password.",
+                                   ["your journal's password"],
+                                   lambda v: None if self.is_journal_pw(v[0]) else "That isn't your journal's password.",
+                                   yes=yes)
+            return vals[0] if vals else None
+
+        def check(v):
+            if len(v[0]) < 6:
+                return "Use at least 6 characters."
+            if v[0] != v[1]:
+                return "Those two passwords don't match."
+        vals = PasswordBox.get(self, self.book, title,
+                               text + " Your journal hasn't got a password yet, so choose one. It's the same one for "
+                               "everything that asks for a password. It can't be recovered if you forget it.",
+                               ["password", "the same password again"], check, yes=yes)
+        if not vals:
+            return None
+        key, salt = Vault.new_key(vals[0])
+        self.remember_journal_pw(salt, key)
+        return vals[0]
+
+    def change_password(self):
+        st = self.store
+        if not self.journal_pw():
+            return
+        self.save_now()
+        if st.place and (st.offline or st.unreadable):
+            ConfirmBox.tell(self, self.book, "Plug in your journal's drive first",
+                            "Your journal's folder can't be reached right now, and the journal there needs the new "
+                            "password too. Try again once it's connected.")
+            return
+
+        def check(v):
+            if not self.is_journal_pw(v[0]):
+                return "That isn't your journal's current password."
+            if len(v[1]) < 6:
+                return "Use at least 6 characters for the new one."
+            if v[1] != v[2]:
+                return "The new passwords don't match."
+            if v[1] == v[0]:
+                return "That's the same as your current password."
+        text = ("The new password is for everything that asks for one: starting My Journal, your folder and "
+                "Passwords. It can't be recovered if you forget it.")
+        if st.place:
+            text += " Your other PCs will ask for it the next time they open the folder."
+        vals = PasswordBox.get(self, self.book, "Change your journal's password", text,
+                               ["current password", "new password", "the new password again"], check, yes="Change")
+        if not vals:
+            return
+        old, new = vals[0], vals[1]
+        if st.vault:                                 # Passwords: open with the old one, lock with the new
+            raw = base64.b64decode(st.vault)
+            try:
+                entries = Vault.open_with_key(raw, Vault.key_for(raw, old))
+            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                entries = None                       # still on a separate password from an earlier version
+            if entries is not None:
+                vkey, vsalt = Vault.new_key(new)
+                st.vault = base64.b64encode(Vault.seal(entries, vkey, vsalt)).decode()
+                if self.vault is not None:
+                    self.vault.update(key=vkey, salt=vsalt, entries=entries)
+        key, salt = Vault.new_key(new)
+        self.remember_journal_pw(salt, key)
+        self.menu_passes.clear()                     # the browser's menu asks for the new one
+        if st.pw_key:
+            st.pw_key, st.pw_salt = key, salt
+        if st.place:
+            try:
+                st.place.set(st.place.folder, key, salt, remember=st.place.remember)
+            except OSError as err:
+                ConfirmBox.tell(self, self.book, "Couldn't change it", f"{err.strerror or err}")
+                return
+        self.save_now()
+        msg = "Your journal's password is changed. Use the new one from now on."
+        if st.place and (st.offline or st.dirty):
+            msg += (" The journal in your folder couldn't be saved yet: it gets the new password as soon as the "
+                    "folder can be reached.")
+        ConfirmBox.tell(self, self.book, "Password changed", msg)
+
+    def reopen_folder_journal(self):
+        """The folder's journal won't open with what this PC remembers: its password was changed on another PC."""
+        st = self.store
+        if not st.place:
+            return
+        try:
+            with open(st.place.path, "rb") as f:
+                raw = f.read()
+        except OSError:
+            ConfirmBox.tell(self, self.book, "Can't reach your journal's folder", "Plug its drive in and try again.")
+            return
+        got = {}
+
+        def check(v):
+            try:
+                key = Vault.key_for(raw, v[0])
+                Vault.open_with_key(raw, key)
+                got["key"] = key
+            except BadPassword:
+                return "That password doesn't open it."
+            except (ValueError, KeyError, TypeError, zlib.error):
+                return "The journal there is damaged."
+        if not PasswordBox.get(self, self.book, "Your journal's password changed",
+                               "The journal in your folder opens with a different password now, so it was probably "
+                               "changed on another PC. Type the new password to keep using it here.",
+                               ["new password"], check, yes="Open"):
+            return
+        salt = base64.b64decode(Vault.backup_info(raw)["salt"])
+        st.place.set(st.place.folder, got["key"], salt, remember=st.place.remember)
+        if st.pw_key:
+            st.pw_key, st.pw_salt = got["key"], salt
+        self.remember_journal_pw(salt, got["key"])
+        st.unreadable, st.stamp = False, None
+        self.told_unreadable = False
+        was_offline = st.offline
+        changed = st.pull()
+        self.after_sync(was_offline, changed)
+        self.save_now()
+
+    def set_ask_password(self, on):
+        st = self.store
+        self.save_now()
+        if on:
+            if st.place:
+                def check(v):
+                    if not st.password_matches(v[0], st.place.salt):
+                        return "That isn't your journal's password."
+                text = ("Each time My Journal starts, it'll ask for your journal's password before it opens, "
+                        "and this PC will stop remembering it. Type the password to turn this on.")
+                vals = PasswordBox.get(self, self.book, "Ask for your password?", text, ["password"], check, yes="Turn on")
+                if vals:
+                    st.pw_key, st.pw_salt = st.place.key, st.place.salt
+                    st.place.set(st.place.folder, st.place.key, st.place.salt, remember=False)
+            elif self.ask_journal_pw("Ask for your password?",
+                                     "Each time My Journal starts, it'll ask for your journal's password before it "
+                                     "opens, and your journal on this PC is locked with it.", "Turn on"):
+                st.pw_salt, st.pw_key = self.journal_pw()
+        else:
+            def check(v):
+                if not st.password_matches(v[0]):
+                    return "That isn't your journal's password."
+            vals = PasswordBox.get(self, self.book, "Stop asking for your password?",
+                                   "Type your journal's password to turn this off. My Journal will then open "
+                                   "without asking, on this PC.", ["your journal's password"], check, yes="Turn off")
+            if vals:
+                if not st.place:
+                    self.remember_journal_pw(st.pw_salt, st.pw_key)     # still your journal's password
+                if st.place:
+                    st.place.set(st.place.folder, st.place.key, st.place.salt, remember=True)
+                st.pw_key = st.pw_salt = None
+                self.settings["ask_on_open"] = False
+        self.settings["ask_password"] = bool(st.pw_key)
+        self.save_now()
+        return self.settings["ask_password"]
+
+    # -- saving
+    def schedule_save(self):
+        self.save_timer.start()
+
+    def save_now(self):
+        self.save_timer.stop()
+        was_offline = self.store.offline
+        try:
+            self.store.save()
+        except OSError as err:
+            why = f"{err.strerror}:\n{err.filename}" if err.strerror and err.filename else str(err)
+            ConfirmBox.tell(self, self.book, "Couldn't save your journal", why.replace("\\", "\\\u200b"))
+            return
+        if self.store.place:
+            self.after_sync(was_offline, False)
+
+    # -- keeping it in a folder you chose
+    def poll_place(self):
+        st = self.store
+        if not st.place or self.save_timer.isActive():   # mid-edit: the save will catch up
+            return
+        look = st.check()
+        if look == "same":
+            return
+        was_offline = st.offline
+        changed = False
+        if look == "offline":
+            st.offline = True
+        else:
+            changed = st.pull()
+        self.after_sync(was_offline, changed)
+
+    def after_sync(self, was_offline, changed):
+        st = self.store
+        if changed or st.conflict is not None:
+            self.refresh_all()
+        if st.conflict is not None:
+            self.keep_conflict()
+            was_offline = st.offline            # that message says enough
+        if st.offline != was_offline:
+            if st.offline:
+                self.notice("Your journal's folder isn't connected",
+                            f"Can't reach {st.place.folder}. Anything you write is kept on this PC "
+                            "and saved there as soon as it's back.")
+            else:
+                self.notice("Your journal's folder is back", f"Everything's saved to {st.place.folder} again.")
+        if st.unreadable and not getattr(self, "told_unreadable", False):
+            self.told_unreadable = True
+            self.notice("Your journal's folder won't open",
+                        f"The journal in {st.place.folder} won't open with what this PC remembers, so it's left "
+                        "alone. If its password was changed on another PC, choose type the new password in "
+                        "Settings. Until then, anything you write is kept on this PC.")
+        self.refresh_about()
+
+    def notice(self, title, text):
+        if self.tray and self.tray.isVisible() and not self.book.isVisible():
+            self.tray.showMessage(title, text, self.icon, 8000)
+        else:
+            ConfirmBox.tell(self, self.book, title, text.replace("\\", "\\\u200b"))
+
+    def refresh_about(self):
+        for page in (self.book.left, self.book.right):
+            if isinstance(page.content, AboutContent):
+                page.update()
+
+    def keep_conflict(self):
+        st = self.store
+        snap, st.conflict = st.conflict, None
+        pc = "".join(c if c.isalnum() else "-" for c in (os.environ.get("COMPUTERNAME") or "this-pc").lower())
+        name = f"journal-changes-from-{pc}-{dt.datetime.now():%Y-%m-%d-%H%M%S}.myjournal"
+        data = Vault.seal(snap, st.place.key, st.place.salt)
+        where = None
+        for folder in (st.place.folder, os.path.dirname(os.path.abspath(DATA_PATH))):
+            try:
+                write_file(os.path.join(folder, name), data)
+                where = os.path.join(folder, name)
+                break
+            except OSError:
+                continue
+        self.show_main()
+        ConfirmBox.tell(self, self.book, "Your journal changed on another PC",
+                        "The journal in your folder was changed on another PC while this one had changes it "
+                        "hadn't saved there yet. The book now shows the other PC's version.\n\n" +
+                        (f"What this PC had written is kept as:\n{where}\n\nTo look at it, use import a backup "
+                         "in Settings, with your journal's password." if where else
+                         "This PC's changes couldn't be kept.").replace("\\", "\\\u200b"))
+
+    def choose_folder(self):
+        st = self.store
+        self.save_now()
+        start = st.place.folder if st.place else QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation)
+        folder = QFileDialog.getExistingDirectory(self.book, "Choose a folder for your journal", start)
+        if not folder:
+            return
+        folder = os.path.normpath(os.path.abspath(folder))
+        here = os.path.normcase(os.path.dirname(os.path.abspath(DATA_PATH)))
+        if st.place and os.path.normcase(folder) == os.path.normcase(st.place.folder):
+            ConfirmBox.tell(self, self.book, "Already there", "Your journal is already kept in that folder.")
+            return
+        if os.path.normcase(folder) == here:
+            ConfirmBox.tell(self, self.book, "That's this PC's own folder",
+                            "Choose another folder, or keep it on this PC only.")
+            return
+        Place.tidy(folder)
+        target = os.path.join(folder, SHARED_NAME)
+        show = lambda path: path.replace("\\", "\\\u200b")
+        if os.path.exists(target):
+            self.use_folder_journal(folder, target, show)
+        else:
+            self.move_to_folder(folder, target, show)
+
+    def use_folder_journal(self, folder, target, show):
+        """The folder already has a journal (from another PC): open it with its password and switch to it."""
+        st = self.store
+        try:
+            with open(target, "rb") as f:
+                raw = f.read()
+        except OSError as err:
+            ConfirmBox.tell(self, self.book, "Couldn't open that journal", f"{err.strerror or err}")
+            return
+        head = Vault.backup_info(raw)
+        if not head:
+            ConfirmBox.tell(self, self.book, "That folder has a file in the way",
+                            f"There's a file called {SHARED_NAME} there, but it isn't a journal. Choose another folder.")
+            return
+        got = {}
+
+        def check(v):
+            try:
+                key = Vault.key_for(raw, v[0])
+                got["data"], got["key"] = Vault.open_with_key(raw, key), key
+            except BadPassword:
+                return "That password doesn't open this journal."
+            except (ValueError, KeyError, TypeError, zlib.error):
+                return "This journal file is damaged."
+        try:
+            made = dt.datetime.fromisoformat(head.get("made", ""))
+            when = f"{made:%B} {made.day}, {made.year} at {made:%H:%M}"
+        except ValueError:
+            when = "an unknown date"
+        by = f" on {head['by']}" if head.get("by") else ""
+        if st.place:                         # the same journal somewhere new (a new drive letter, say)?
+            try:
+                got["data"], got["key"] = Vault.open_with_key(raw, st.place.key), st.place.key
+            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                pass
+        if "data" not in got and not PasswordBox.get(self, self.book, "Open the journal there",
+                               f"That folder already has a journal, last saved{by} on {when}. "
+                               "Type its password to use it on this PC.", ["password"], check, yes="Open"):
+            return
+        data = got["data"]
+        pages, todos, notes = len(data.get("journal", {})), len(data.get("todos", [])), len(data.get("notes", []))
+        if not ConfirmBox.ask(self, self.book, "Switch to that journal?",
+                              f"It has {pages} page{'s' if pages != 1 else ''}, {todos} to-do{'s' if todos != 1 else ''} "
+                              f"and {notes} sticky note{'s' if notes != 1 else ''}. From now on this PC uses it, "
+                              "and saves to it. A copy of what's in the book now is kept in the data folder, just in case.",
+                              yes="Switch", no="Cancel"):
+            return
+        try:
+            st.save(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)),
+                                 f"before-switch-{dt.datetime.now():%Y%m%d-%H%M%S}.dat"))
+            salt = base64.b64decode(head["salt"])
+            st.place.set(folder, got["key"], salt, remember=not st.pw_key)
+            if st.pw_key:                  # this PC's copy now goes by that journal's password
+                st.pw_key, st.pw_salt = got["key"], salt
+        except OSError as err:
+            ConfirmBox.tell(self, self.book, "Couldn't switch", f"{err.strerror or err}")
+            return
+        stt = os.stat(target)
+        st.stamp, st.base_rev, st.dirty, st.offline, st.unreadable = (stt.st_mtime_ns, stt.st_size), head.get("rev"), False, False, False
+        st.use_shared(data)
+        st.synced = st.fingerprint()
+        st.write_local()
+        self.refresh_all()
+        self.place_timer.start()
+        ConfirmBox.tell(self, self.book, "Switched",
+                        f"This PC now uses the journal in:\n{show(folder)}\n\nIf that folder's drive is "
+                        "unplugged, anything you write waits on this PC and is saved there when it's back.")
+
+    def move_to_folder(self, folder, target, show):
+        """Put this journal in the folder, locked with a password so other PCs can open it too."""
+        st = self.store
+        if st.place:                       # moving from one chosen folder to another: same password
+            key, salt = st.place.key, st.place.salt
+        else:
+            if not self.ask_journal_pw("Keep it in a folder",
+                                       f"Your journal, to-dos and sticky notes will be kept in {show(folder)}, locked "
+                                       "with your journal's password, so My Journal on another PC can open them too. "
+                                       "You'll type it once on each PC.", "Move"):
+                return
+            salt, key = self.journal_pw()
+        old = st.place.folder if st.place else None
+        rev = uuid.uuid4().hex
+        try:
+            write_file(target, Vault.seal(st.payload(), key, salt, rev=rev, by=os.environ.get("COMPUTERNAME", "")))
+            with open(target, "rb") as f:
+                Vault.open_with_key(f.read(), key)                 # read it back before relying on it
+            st.place.set(folder, key, salt, remember=not st.pw_key)
+            if st.pw_key:
+                st.pw_key, st.pw_salt = key, salt
+        except (OSError, ValueError, BadPassword) as err:
+            ConfirmBox.tell(self, self.book, "Couldn't move your journal",
+                            f"{getattr(err, 'strerror', None) or err or 'The copy in that folder could not be read back.'}")
+            return
+        stt = os.stat(target)
+        st.stamp, st.base_rev, st.dirty, st.offline, st.unreadable = (stt.st_mtime_ns, stt.st_size), rev, False, False, False
+        st.synced = st.fingerprint()
+        st.write_local()
+        self.place_timer.start()
+        self.refresh_about()
+        ConfirmBox.tell(self, self.book, "Your journal has moved",
+                        f"It's now kept in:\n{show(folder)}\n\nTo use it on another PC, install My Journal there, "
+                        "then choose this same folder in Settings and type your password." +
+                        (f"\n\nThe copy in {show(old)} is left where it was." if old else ""))
+
+    def keep_here(self):
+        st = self.store
+        if not st.place:
+            return
+        self.save_now()
+        folder = st.place.folder
+        if not ConfirmBox.ask(self, self.book, "Keep it on this PC only?",
+                              "Your journal will be kept only on this PC again, locked to your Windows account. "
+                              f"The copy in {folder} stays there, so delete it yourself if you don't need it."
+                              .replace("\\", "\\\u200b") +
+                              (" This PC hasn't been able to reach that folder, so the book keeps what this PC has."
+                               if st.offline or st.unreadable else ""),
+                              yes="Keep it here", no="Cancel"):
+            return
+        self.remember_journal_pw(st.place.salt, st.place.key)      # the folder's password stays your journal's
+        st.place.clear()
+        st.base_rev, st.dirty, st.offline, st.unreadable, st.stamp = None, False, False, False, None
+        self.place_timer.stop()
+        self.save_now()
+        self.refresh_about()
+
+    # -- backups
+    def export_backup(self):
+        self.save_now()
+
+        def check(v):
+            if len(v[0]) < 6:
+                return "Use at least 6 characters."
+            if v[0] != v[1]:
+                return "Those two passwords don't match."
+        vals = PasswordBox.get(self, self.book, "Export a backup",
+                               "Everything goes in: your journal, to-dos, sticky notes and settings. Choose a "
+                               "password to lock it. You'll need it to import the backup, and it can't be "
+                               "recovered if you forget it.",
+                               ["password", "the same password again"], check, yes="Next")
+        if not vals:
+            return
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        default = os.path.join(folder, f"journal-backup-{dt.date.today():%Y-%m-%d}.myjournal")
+        path, _ = QFileDialog.getSaveFileName(self.book, "Save your backup", default, "Journal backups (*.myjournal)")
+        if not path:
+            return
+        if not path.lower().endswith(".myjournal"):
+            path += ".myjournal"
+        try:
+            data = Vault.seal_backup(self.store.payload(), vals[0])
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except OSError as err:
+            ConfirmBox.tell(self, self.book, "Couldn't export", f"{err.strerror or err}")
+            return
+        ConfirmBox.tell(self, self.book, "Backup saved",
+                        f"Your backup is saved as:\n{os.path.normpath(path)}\n\n".replace("\\", "\\\u200b") +
+                        "Keep the password somewhere safe.")
+
+    def import_backup(self):
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        path, _ = QFileDialog.getOpenFileName(self.book, "Import a backup", folder, "Journal backups (*.myjournal *.deerjournal)")
+        if not path:
+            return
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError as err:
+            ConfirmBox.tell(self, self.book, "Couldn't open that file", f"{err.strerror or err}")
+            return
+        info = Vault.backup_info(raw)
+        if not info:
+            ConfirmBox.tell(self, self.book, "That isn't a backup",
+                            "Choose a .myjournal file made with Export a backup.")
+            return
+        got = {}
+
+        def check(v):
+            try:
+                got["data"] = Vault.open_backup(raw, v[0])
+            except BadPassword:
+                return "That password doesn't open this backup."
+            except (ValueError, KeyError, TypeError, zlib.error):
+                return "This backup file is damaged."
+        try:
+            made = dt.datetime.fromisoformat(info.get("made", ""))
+            when = f"{made:%B} {made.day}, {made.year} at {made:%H:%M}"
+        except ValueError:
+            when = "an unknown date"
+        if not PasswordBox.get(self, self.book, "Import a backup",
+                               f"This backup was made on {when}. Type its password to open it.",
+                               ["password"], check, yes="Open"):
+            return
+        data = got["data"]
+        pages, todos, notes = len(data.get("journal", {})), len(data.get("todos", [])), len(data.get("notes", []))
+        if not ConfirmBox.ask(self, self.book, "Replace your journal?",
+                              f"The backup has {pages} page{'s' if pages != 1 else ''}, {todos} to-do{'s' if todos != 1 else ''} "
+                              f"and {notes} sticky note{'s' if notes != 1 else ''}. They'll replace everything in your "
+                              "journal now. A copy of what you have now is kept in the data folder, just in case.",
+                              yes="Replace", no="Cancel"):
+            return
+        self.save_now()
+        try:
+            self.store.save(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)),
+                                         f"before-import-{dt.datetime.now():%Y%m%d-%H%M%S}.dat"))
+        except OSError as err:
+            ConfirmBox.tell(self, self.book, "Couldn't import", f"Couldn't keep a copy of your journal first: {err.strerror or err}")
+            return
+        self.use_backup(data)
+        ConfirmBox.tell(self, self.book, "Backup imported", "Your journal, to-dos and sticky notes are back.")
+
+    def use_backup(self, data):
+        self.store.use_shared(data)          # keeps this PC's own settings (window place, Start with Windows)
+        self.refresh_all()
+        self.save_now()
+
+    def refresh_all(self):
+        """Redraw everything after the journal was replaced (imported, or changed on another PC)."""
+        self.vault_reload()
+        for sn in list(self.sticky.values()):          # close the old notes, without changing them
+            sn.hide()
+            sn.deleteLater()
+        self.sticky.clear()
+        self.T = Theme(self.settings["theme"])
+        self.book.start = self.journal_start()
+        self.book.retheme()
+        for note in self.store.notes:
+            if note.get("visible"):
+                self.sticky[note["id"]] = sn = StickyNote(self, note)
+                sn.show()
+
+    # -- passwords
+    def passwords_opened(self):
+        if self.store.vault and self.vault is None:
+            self.vault_unlock()
+
+    def vault_setup(self):
+        pw = self.ask_journal_pw("Set up Passwords", "Your saved logins are locked with your journal's password, "
+                                 "and you'll type it to open them after the book's been closed.", "Set up")
+        if not pw:
+            return
+        key, salt = Vault.new_key(pw)              # its own salt: the key only comes from typing the password
+        self.vault = {"key": key, "salt": salt, "entries": []}
+        self.vault_save()
+        self.save_now()
+        return True
+        self.book.render_spread()
+        self.book.focus_default()
+
+    def vault_unlock(self, why=None):
+        if not self.store.vault:
+            return self.vault_setup()
+        raw = base64.b64decode(self.store.vault)
+        got = {}
+
+        def check(v):
+            has_pw = self.journal_pw() is not None
+            if has_pw and not self.is_journal_pw(v[0]):
+                return "That isn't your journal's password."
+            try:
+                key = Vault.key_for(raw, v[0])
+                got["entries"], got["key"] = Vault.open_with_key(raw, key), key
+            except BadPassword:
+                if not has_pw:
+                    return "That password doesn't open your passwords."
+                got["older"] = True        # locked with a password of their own, by an earlier version
+            except (ValueError, KeyError, TypeError, zlib.error):
+                return "Your saved passwords are damaged."
+            got["pw"] = v[0]
+        if not PasswordBox.get(self, self.book, "Passwords are locked",
+                               (why + " " if why else "") + "Type your journal's password to open them.",
+                               ["your journal's password"], check, yes="Open"):
+            return
+        if got.get("older"):
+            def check_old(v):
+                try:
+                    got["entries"] = Vault.open_with_key(raw, Vault.key_for(raw, v[0]))
+                except BadPassword:
+                    return "That password doesn't open them."
+                except (ValueError, KeyError, TypeError, zlib.error):
+                    return "Your saved passwords are damaged."
+            if not PasswordBox.get(self, self.book, "One more time",
+                                   "Your logins are still locked with the separate password you chose for Passwords. "
+                                   "Type that one once, and from now on they'll open with your journal's password.",
+                                   ["the Passwords password"], check_old, yes="Open"):
+                return
+            got["key"], salt = Vault.new_key(got["pw"])
+            self.vault = {"key": got["key"], "salt": salt, "entries": got["entries"]}
+            self.vault_save()
+        else:
+            head = Vault.backup_info(raw)
+            self.vault = {"key": got["key"], "salt": base64.b64decode(head["salt"]), "entries": got["entries"]}
+            if self.journal_pw() is None:              # set up before the journal had a password: now it has
+                key, salt = Vault.new_key(got["pw"])
+                self.remember_journal_pw(salt, key)
+                self.schedule_save()
+            sites = sorted({Autofill.tag(Autofill.base(h)) for e in got["entries"] for h in Autofill.login_hosts(e)})
+            if sites != self.store.vault_sites:         # logins saved before autofill: note their sites
+                self.store.vault_sites = sites
+                self.schedule_save()
+        self.book.vault_show = False
+        if self.book.mode == "passwords":
+            self.book.render_spread()
+            self.book.focus_default()
+        return True
+
+    def vault_lock(self):
+        if self.vault is None:
+            return
+        self.vault = None
+        self.book.vault_show = False
+        self.book.vault_search = ""
+        self.clear_copied()
+        if self.book.mode == "passwords":
+            self.book.render_spread()
+
+    def vault_save(self):
+        v = self.vault
+        self.store.vault = base64.b64encode(Vault.seal(v["entries"], v["key"], v["salt"])).decode()
+        self.store.vault_sites = sorted({Autofill.tag(Autofill.base(h)) for e in v["entries"] for h in Autofill.login_hosts(e)})
+        self.schedule_save()
+
+    def vault_reload(self):
+        """After the journal was replaced: open its logins with the same key, or lock."""
+        if self.vault is None:
+            return
+        try:
+            raw = base64.b64decode(self.store.vault or "")
+            self.vault["entries"] = Vault.open_with_key(raw, self.vault["key"])
+            self.vault["salt"] = base64.b64decode(Vault.backup_info(raw)["salt"])
+        except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+            self.vault = None
+
+    def selected_login(self):
+        if self.vault is None:
+            return None
+        return next((e for e in self.vault["entries"] if e["id"] == self.book.vault_sel), None)
+
+    def select_login(self, e):
+        self.book.vault_sel = e["id"]
+        self.book.vault_show = False
+        self.book.right.set_content(self.book.content_for(self.book.right))
+        self.book.left.update()
+
+    def add_login(self):
+        e = {"id": new_id(), "site": "", "user": "", "password": make_password(), "url": "", "notes": "",
+             "changed": dt.date.today().isoformat()}
+        self.vault["entries"].append(e)
+        self.book.vault_sel, self.book.vault_search, self.book.vault_show = e["id"], "", False
+        self.vault_save()
+        self.book.render_spread()
+        self.book.right.content.focus()
+
+    def delete_login(self, e):
+        name = (e.get("site") or "").strip() or "This login"
+        if not ConfirmBox.ask(self, self.book, "Delete this login?",
+                              f"{name} and its password will be removed. This can't be undone.",
+                              yes="Delete", no="Keep it"):
+            return
+        self.vault["entries"].remove(e)
+        self.book.vault_sel = None
+        self.vault_save()
+        self.book.render_spread()
+
+    def toggle_show_password(self):
+        self.book.vault_show = not self.book.vault_show
+        ed = getattr(self.book.right.content, "edits", {}).get("password")
+        if ed:
+            ed.setEchoMode(QLineEdit.EchoMode.Normal if self.book.vault_show else QLineEdit.EchoMode.Password)
+        self.book.right.update()
+
+    def generate_for_login(self):
+        ed = getattr(self.book.right.content, "edits", {}).get("password")
+        if not ed:
+            return
+        if ed.text() and not ConfirmBox.ask(self, self.book, "Replace this password?",
+                                            "A new, strong password will replace the one saved here. Change it on "
+                                            "the website too, or you won't be able to sign in.",
+                                            yes="Replace", no="Cancel"):
+            return
+        ed.setText(make_password())
+        if not self.book.vault_show:
+            self.toggle_show_password()
+
+    def copy_secret(self, text, what, tip=True):
+        if not text:
+            if tip:
+                QToolTip.showText(QCursor.pos(), "Nothing to copy", self.book)
+            return
+        md = QMimeData()
+        md.setText(text)
+        for fmt, val in (("ExcludeClipboardContentFromMonitorProcessing", b"\0"),     # keep it out of clipboard
+                         ("CanIncludeInClipboardHistory", b"\0\0\0\0"),            # history (Win+V) and
+                         ("CanUploadToCloudClipboard", b"\0\0\0\0")):              # off other devices
+            md.setData(f'application/x-qt-windows-mime;value="{fmt}"', QByteArray(val))
+        QGuiApplication.clipboard().setMimeData(md)
+        self.copied = text
+        QTimer.singleShot(30000, lambda: self.clear_copied(text))
+        if tip:
+            QToolTip.showText(QCursor.pos(), f"{what} copied. It's cleared from the clipboard in 30 seconds.", self.book)
+
+    def clear_copied(self, text=None):
+        if self.copied is None or (text is not None and text != self.copied):
+            return
+        cb = QGuiApplication.clipboard()
+        if cb.text() == self.copied:
+            cb.clear()
+        self.copied = None
+
+    # -- sticky notes
+    def default_note_position(self):
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        n = len(self.sticky) % 8
+        return scr.right() - NOTE_SIZE[0] - 60 - n * 28, scr.top() + 90 + n * 28
+
+    def new_note(self, color=None, near=None):
+        if near:
+            x, y = near["x"] + 30, near["y"] + 30
+        else:
+            x, y = self.default_note_position()
+        note = {"id": new_id(), "text": "", "color": color or NOTE_COLORS["Cream"],
+                "x": x, "y": y, "w": NOTE_SIZE[0], "h": NOTE_SIZE[1], "visible": True, "pinned": False}
+        self.store.notes.append(note)
+        sn = self.sticky[note["id"]] = StickyNote(self, note)
+        sn.show()
+        sn.raise_()
+        sn.activateWindow()
+        sn.edit.setFocus()
+        self.note_changed()
+
+    def open_note(self, note):
+        note["visible"] = True
+        sn = self.sticky.get(note["id"])
+        if sn is None:
+            sn = self.sticky[note["id"]] = StickyNote(self, note)
+        sn.show()
+        sn.raise_()
+        self.note_changed()
+
+    def hide_note(self, note):
+        sn = self.sticky.pop(note["id"], None)
+        if sn:
+            note["text"] = sn.edit.toPlainText()
+            sn.hide()
+            sn.deleteLater()
+        note["visible"] = False
+        self.note_changed()
+        self.quit_if_nothing_open()
+
+    def show_all_notes(self):
+        for note in self.store.notes:
+            self.open_note(note)
+
+    def hide_all_notes(self):
+        for note in list(self.store.notes):
+            if note.get("visible"):
+                self.hide_note(note)
+
+    def delete_all_notes(self):
+        notes = self.store.notes
+        if not notes:
+            return
+        n = len(notes)
+        if not ConfirmBox.ask(self, self.book, "Delete all sticky notes?",
+                              f"All {n} sticky note{'s' if n != 1 else ''} will go, including any tucked away. "
+                              "This can't be undone.", yes="Delete all", no="Keep them"):
+            return
+        for sn in self.sticky.values():
+            sn.hide()
+            sn.deleteLater()
+        self.sticky.clear()
+        notes.clear()
+        self.note_changed()
+        self.quit_if_nothing_open()
+
+    def delete_note(self, note):
+        sn = self.sticky.get(note["id"])
+        if note["text"].strip():
+            if not ConfirmBox.ask(self, sn or self.book, "Delete this note?",
+                                  "This sticky note will go for good. This can't be undone.",
+                                  yes="Delete", no="Keep it"):
+                return
+        if sn:
+            self.sticky.pop(note["id"])
+            sn.hide()
+            sn.deleteLater()
+        self.store.notes.remove(note)
+        self.note_changed()
+        self.quit_if_nothing_open()
+
+    def note_changed(self):
+        self.schedule_save()
+        self.book.notes_changed()
+
+    # -- the system tray
+    def make_tray(self):
+        self.tray = QSystemTrayIcon(self.icon)
+        self.tray.setToolTip("My Journal")
+        m = self.tray_menu = QMenu()
+        self.tray_open = m.addAction("Open journal", self.show_main)
+        m.addAction("New sticky note", self.new_note)
+        m.addSeparator()
+        self.tray_show = m.addAction("Show all sticky notes", self.show_all_notes)
+        self.tray_hide = m.addAction("Hide all sticky notes", self.hide_all_notes)
+        m.addSeparator()
+        m.addAction("Quit My Journal", self.quit)
+        f = self.tray_open.font()
+        f.setBold(True)
+        self.tray_open.setFont(f)
+        m.aboutToShow.connect(self.update_tray_menu)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(self.tray_clicked)
+        self.tray.show()
+
+    def update_tray_menu(self):
+        notes = self.store.notes
+        shown = sum(1 for n in notes if n.get("visible"))
+        self.tray_show.setEnabled(shown < len(notes))
+        self.tray_hide.setEnabled(shown > 0)
+
+    def tray_clicked(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_main()
+
+    # -- windows
+    def locks_on_open(self):
+        return bool(self.tray and self.store.pw_key and self.settings.get("ask_on_open"))
+
+    def show_main(self):
+        if self.book_locked and not self.book.isVisible():
+            if self.asking:                          # already asking: bring that box forward
+                box = QApplication.activeModalWidget()
+                if box:
+                    box.raise_()
+                    box.activateWindow()
+                return
+            self.asking = True
+            try:
+                ok = PasswordBox.get(self, None, "Open your journal", "Type your password to open it.", ["password"],
+                                     lambda v: None if self.store.password_matches(v[0]) else
+                                     "That password doesn't open your journal.", yes="Open")
+            finally:
+                self.asking = False
+            if not ok:
+                return
+            self.book_locked = False
+        was_hidden = not self.book.isVisible()
+        self.book.showNormal()
+        self.book.raise_()
+        self.book.activateWindow()
+        if was_hidden:
+            if self.book.mode == "journal" and getattr(self, "shown_on", None) != dt.date.today():
+                self.book.spread = self.book.spread_for(dt.date.today())   # it's a new day since: open at today
+                self.book.render_spread()
+            QTimer.singleShot(60, self.book.focus_default)
+        self.shown_on = dt.date.today()
+
+    def on_close(self):
+        """Closing the book tucks it away: the app keeps running in the system tray."""
+        if self.tray is None:                       # no tray: the old way, close once nothing's open
+            if not self.sticky:
+                return self.quit()
+        elif not self.settings.get("seen_tray_hint"):
+            self.settings["seen_tray_hint"] = True
+            self.tray.showMessage("My Journal is still running",
+                                  "It's in the system tray. Click the icon to open your journal, or right-click "
+                                  "it to show or hide your sticky notes or to quit.", self.icon, 6000)
+        self.save_now()
+        self.book.hide()
+        self.book_locked = self.locks_on_open()
+        self.vault_lock()                            # closing the book locks Passwords (minimizing doesn't)
+
+    def minimize_book(self):
+        if self.locks_on_open():
+            self.on_close()                          # into the tray, locked, instead of the taskbar
+        else:
+            self.book.showMinimized()
+
+    def quit_if_nothing_open(self):
+        if self.tray is None and not self.book.isVisible() and not self.sticky:
+            self.quit()
+
+    # -- filling logins in the browser
+    AUTOFILL_RELOCK_MS = 5 * 60 * 1000
+
+    def autofill_start(self):
+        self.autofill_server = None
+        self.autofill_relock = QTimer()      # unlocked from the browser with the book closed: lock again soon
+        self.autofill_relock.setSingleShot(True)
+        self.autofill_relock.setInterval(self.AUTOFILL_RELOCK_MS)
+        self.autofill_relock.timeout.connect(self.autofill_lock_again)
+        self.autofill_busy = False
+        self.autofill_ok = None              # a fill already approved by typing the password
+        self.menu_passes = {}                # the extension's menu, unlocked until the browser closes: {hash: key}
+        if not QLocalServer:
+            return
+        Autofill.register(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)), "autofill"))
+        server = QLocalServer()
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)   # only this Windows user
+        if server.listen(Autofill.pipe_name()):
+            server.newConnection.connect(self.autofill_connected)
+            self.autofill_server = server
+
+    def autofill_connected(self):
+        while self.autofill_server.hasPendingConnections():
+            sock = self.autofill_server.nextPendingConnection()
+            sock.setParent(self.autofill_server)
+            buf = bytearray()
+
+            def readable(sock=sock, buf=buf):
+                buf += bytes(sock.readAll())
+                if b"\n" in buf:
+                    sock.readyRead.disconnect()
+                    try:
+                        req = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
+                    except ValueError:
+                        req = {}
+                    QTimer.singleShot(0, lambda: self.autofill_answer(sock, req))   # not inside Qt's socket code
+                elif len(buf) > 65536:
+                    sock.abort()
+            sock.readyRead.connect(readable)
+            sock.disconnected.connect(sock.deleteLater)
+            if sock.bytesAvailable():
+                readable()
+
+    def autofill_theme(self):
+        """The colours and fonts of the journal's pop-up boxes in the current theme, for the browser."""
+        T = self.T
+        c = note_tint(T, NOTE_COLORS["Cream"])
+        hx = lambda q: QColor(q).name()
+        seed = sum(map(ord, "confirm"))                        # the same tape the app's boxes wear
+        tape = QColor(T.tabs[seed % 3])
+        return {"kind": "rustic" if T.torn else "cafe" if T.cafe else "classic",
+                "paper": hx(c), "top": hx(shade(c, 1.05)), "bottom": hx(shade(c, .95)),
+                "border": hx(shade(c, .62 if T.cafe else .7)),
+                "light": hx(T.paper_light), "dark": hx(mix(c, T.aged, .14)), "edge": hx(mix(c, T.aged, .28)),
+                "line": hx(T.page_line), "ink": hx(T.ink), "pencil": hx(T.pencil), "red": hx(T.red),
+                "red_hot": hx(shade(T.red, .88)), "red_edge": hx(shade(T.red, .7)), "paper_light": hx(T.paper_light),
+                "on": hx(T.tabs[1]), "select": hx(T.select),
+                "brass_hi": hx(shade(T.brass, 1.6)), "brass": hx(shade(T.brass, 1.05)), "brass_lo": hx(shade(T.brass, .6)),
+                "brass_edge": hx(shade(T.brass, .5)), "clip_dark": hx(shade(T.brass, .7)), "clip_light": hx(shade(T.brass, 1.25)),
+                "tape": hx(mix(tape, QColor("#ffffff"), .35)), "tape_line": hx(shade(tape, .8)), "dots": seed % 2 == 0,
+                "head": "Segoe Print" if T.cafe else "Segoe Script", "head_bold": bool(T.cafe)}
+
+    def autofill_answer(self, sock, req):
+        try:
+            reply = self.autofill_reply(req if isinstance(req, dict) else {})
+        except Exception:
+            reply = {"error": "failed"}
+        try:
+            reply["theme"] = self.autofill_theme()
+        except Exception:
+            pass
+        try:
+            if sock.state() == QLocalSocket.LocalSocketState.ConnectedState:
+                sock.write(json.dumps(reply).encode("utf-8") + b"\n")
+                sock.flush()
+                sock.disconnectFromServer()
+        except RuntimeError:
+            pass                              # the browser gave up waiting
+
+    def autofill_matches(self, host):
+        return [{"id": e["id"], "site": e.get("site", ""), "user": e.get("user", "")}
+                for e in sorted(self.vault["entries"], key=lambda e: (e.get("site") or "").lower())
+                if Autofill.fits(e, host) and (e.get("password") or e.get("user"))]
+
+    def autofill_settings(self):
+        return {"ask": bool(self.settings.get("autofill_ask")), "locked": self.vault is None,
+                "has_logins": bool(self.store.vault)}
+
+    def autofill_set_ask(self, on):
+        """Ask for the journal's password before every fill. Turning it off needs the password."""
+        if on:
+            self.settings["autofill_ask"] = True
+        elif self.settings.get("autofill_ask"):
+            if self.autofill_busy or self.asking:
+                return self.autofill_settings()
+            if self.journal_pw():
+                self.autofill_busy = True
+                try:
+                    ok = PasswordBox.get(self, self.book, "Stop asking before every fill?",
+                                         "Logins will be filled in without asking while Passwords is unlocked. "
+                                         "Type your journal's password to turn this off.",
+                                         ["your journal's password"],
+                                         lambda v: None if self.is_journal_pw(v[0]) else "That isn't your journal's password.",
+                                         yes="Turn off")
+                finally:
+                    self.autofill_busy = False
+                if not ok:
+                    return self.autofill_settings()
+            self.settings["autofill_ask"] = False
+        self.schedule_save()
+        return self.autofill_settings()
+
+    def autofill_may(self, login, host, first_step=False, copying=False):
+        """With "ask before every fill" on: the journal's password, once per fill (or copy). Unlocking from the
+        browser counts for the fill right after it, and a fill on a username page counts for its password page."""
+        if not self.settings.get("autofill_ask"):
+            return True
+        ok, now = self.autofill_ok, time.monotonic()
+        self.autofill_ok = None
+        if not copying and ok and now < ok["until"] and ok["id"] in (None, login["id"]):
+            if first_step:
+                self.autofill_ok = {"until": now + 120, "id": login["id"]}
+            return True
+        if self.autofill_busy or self.asking:
+            return False
+        site = (login.get("site") or "").strip() or Autofill.base(host)
+        who = f" ({login['user']})" if login.get("user") else ""
+        self.autofill_busy = True
+        try:
+            if copying:
+                title, text, yes = "Copy this password?", f"My Journal will copy your password for {site}{who}.", "Copy it"
+            else:
+                title, text, yes = "Fill in your login?", f"My Journal will fill in your login for {site}{who}.", "Fill it in"
+            ok = PasswordBox.get(self, self.book, title, text + " Type your journal's password.",
+                                 ["your journal's password"],
+                                 lambda v: None if self.is_journal_pw(v[0]) else "That isn't your journal's password.",
+                                 yes=yes)
+        finally:
+            self.autofill_busy = False
+        if ok and first_step:
+            self.autofill_ok = {"until": time.monotonic() + 120, "id": login["id"]}
+        return bool(ok)
+
+    def autofill_unlock(self, why):
+        """Unlock Passwords for the browser. With the book closed, they lock again 5 minutes after the last use."""
+        if self.vault is not None:
+            return True
+        if self.autofill_busy or self.asking:
+            return False
+        self.autofill_busy = True
+        try:
+            if not self.vault_unlock(why=why):
+                return False
+        finally:
+            self.autofill_busy = False
+        self.autofill_ok = {"until": time.monotonic() + 60, "id": None}
+        if not self.book.isVisible():
+            self.autofill_relock.start()
+        return True
+
+    def menu_pass_open(self, token):
+        """The menu was unlocked earlier this browser session: open Passwords with the key kept for it.
+        False if there's no such pass (My Journal restarted, the menu was locked, or the password changed)."""
+        h = hashlib.sha256(str(token or "").encode()).hexdigest()
+        kept = self.menu_passes.get(h) if token else None
+        if not kept:
+            return False
+        if self.vault is None:
+            raw = base64.b64decode(self.store.vault or "")
+            try:
+                entries = Vault.open_with_key(raw, kept["key"])
+            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                self.menu_passes.pop(h, None)         # locked with another password now
+                return False
+            self.vault = {"key": kept["key"], "salt": base64.b64decode(Vault.backup_info(raw)["salt"]), "entries": entries}
+            if not self.book.isVisible():
+                self.autofill_relock.start()
+            if self.book.mode == "passwords":
+                self.book.render_spread()
+        elif self.autofill_relock.isActive():
+            self.autofill_relock.start()
+        return True
+
+    def autofill_open_with(self, password):
+        """Your journal's password, typed in the extension's menu: right? Then Passwords open too, if locked.
+        None if the logins are still on a separate password from an earlier version (open them in the app)."""
+        if not self.is_journal_pw(password):
+            return False
+        if self.vault is None:
+            raw = base64.b64decode(self.store.vault)
+            try:
+                key = Vault.key_for(raw, password)
+                entries = Vault.open_with_key(raw, key)
+            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                return None
+            self.vault = {"key": key, "salt": base64.b64decode(Vault.backup_info(raw)["salt"]), "entries": entries}
+            if not self.book.isVisible():
+                self.autofill_relock.start()
+            if self.book.mode == "passwords":
+                self.book.render_spread()
+        return True
+
+    def autofill_list(self, url):
+        """Every login (no passwords), for the extension's menu, marking those that fit the tab it's on."""
+        if self.vault is None:
+            return {"locked": True, "has_logins": bool(self.store.vault), "ask": bool(self.settings.get("autofill_ask"))}
+        if self.autofill_relock.isActive():
+            self.autofill_relock.start()
+        host = Autofill.host_of(url) if url.lower().startswith(("https://", "http://")) else ""
+        out = []
+        for e in sorted(self.vault["entries"], key=lambda e: ((e.get("site") or "").lower(), (e.get("user") or "").lower())):
+            link = (e.get("url") or "").strip()
+            if link and "://" not in link:
+                link = "https://" + link
+            if not link.lower().startswith(("https://", "http://")):
+                link = ""
+            out.append({"id": e["id"], "site": e.get("site", ""), "user": e.get("user", ""), "url": link,
+                        "fits": bool(host) and Autofill.fits(e, host)})
+        return {"logins": out, "ask": bool(self.settings.get("autofill_ask"))}
+
+    def autofill_reply(self, req):
+        kind, url = req.get("type"), str(req.get("url") or "")
+        if kind == "settings":
+            return self.autofill_settings()
+        if kind == "set-ask":
+            return self.autofill_set_ask(bool(req.get("on")))
+        if kind == "list":                   # the extension's menu: your journal's password, once a browser session
+            if not self.store.vault:
+                return {"logins": [], "ask": bool(self.settings.get("autofill_ask"))}
+            password = str(req.get("password") or "")
+            if not password:
+                if self.menu_pass_open(req.get("pass")):
+                    return self.autofill_list(url)
+                return {"need_password": True}
+            opened = self.autofill_open_with(password)
+            if opened is None:
+                return {"error": "older"}
+            if not opened:
+                return {"need_password": True, "wrong": True}
+            token = secrets.token_urlsafe(32)        # the browser keeps this in memory until it closes
+            self.menu_passes[hashlib.sha256(token.encode()).hexdigest()] = {"key": self.vault["key"], "salt": self.vault["salt"]}
+            return dict(self.autofill_list(url), **{"pass": token})
+        if kind == "menu-open":
+            return {"ok": self.menu_pass_open(req.get("pass"))}
+        if kind == "menu-lock":
+            self.menu_passes.pop(hashlib.sha256(str(req.get("pass") or "").encode()).hexdigest(), None)
+            return {"ok": True}
+        if kind == "copy":
+            if self.vault is None and not self.menu_pass_open(req.get("pass")):
+                return {"locked": True}
+            login = next((e for e in self.vault["entries"] if e.get("id") == req.get("id")), None)
+            if not login:
+                return {}
+            if req.get("what") == "user":
+                self.copy_secret(login.get("user", ""), "Username", tip=False)
+                return {"copied": "user"}
+            if not self.autofill_may(login, "", copying=True):
+                return {"error": "cancelled"}
+            self.copy_secret(login.get("password", ""), "Password", tip=False)
+            return {"copied": "password"}
+        host = Autofill.host_of(url)
+        if not host or not url.lower().startswith(("https://", "http://")):
+            return {"logins": []}
+        if kind in ("check", "save", "never"):
+            return self.autofill_saving(kind, url, host, str(req.get("user") or ""), str(req.get("password") or ""))
+        if not self.store.vault:
+            return {"logins": []}
+        if kind == "query":
+            if self.vault is None:
+                return {"locked": True} if Autofill.tag(Autofill.base(host)) in self.store.vault_sites else {"logins": []}
+            return {"logins": self.autofill_matches(host), "ask": bool(self.settings.get("autofill_ask"))}
+        if kind == "unlock":
+            if not self.autofill_unlock(f"To fill in your login on {host}."):
+                return {"logins": []}
+            return {"logins": self.autofill_matches(host), "ask": bool(self.settings.get("autofill_ask"))}
+        if kind == "fill":
+            if self.vault is None:
+                return {"locked": True}
+            login = next((e for e in self.vault["entries"] if e.get("id") == req.get("id")), None)
+            if not login or not Autofill.fits(login, host):
+                return {"logins": []}
+            local = host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".localhost")
+            if not url.lower().startswith("https://") and not local:
+                return {"error": "insecure"}
+            if not self.autofill_may(login, host, first_step=bool(req.get("first_step"))):
+                return {"error": "cancelled"}
+            if self.autofill_relock.isActive():
+                self.autofill_relock.start()
+            return {"user": login.get("user", ""), "password": login.get("password", "")}
+        return {"error": "unknown"}
+
+    def autofill_same_user(self, host, user, password=None):
+        """The saved login for this site and username. Failing that, one saved without a username but
+        with this password: signing in again fills its username in, instead of making a second one."""
+        fits = [e for e in self.vault["entries"] if Autofill.fits(e, host)]
+        same = next((e for e in fits if (e.get("user") or "").strip().casefold() == user.strip().casefold()), None)
+        if same is None and user.strip() and password:
+            same = next((e for e in fits if not (e.get("user") or "").strip() and e.get("password") == password), None)
+        return same
+
+    def autofill_saving(self, kind, url, host, user, password):
+        """A sign-in the browser just sent: is it new? Save it (or its new password), or never ask for this site."""
+        site = Autofill.base(host)
+        never = self.settings.setdefault("autofill_never", [])
+        if kind == "never":
+            if Autofill.tag(site) not in never:
+                never.append(Autofill.tag(site))
+                self.schedule_save()
+            return {"ok": True}
+        if not password or Autofill.tag(site) in never:
+            return {}
+        if kind == "check":
+            if self.vault is None:             # locked: going by the site alone (one there? then it's saved)
+                if self.store.vault and Autofill.tag(site) in self.store.vault_sites:
+                    return {}
+                return {"offer": "save", "site": site}
+            e = self.autofill_same_user(host, user, password)
+            if e is None:
+                return {"offer": "save", "site": site}
+            if e.get("password") == password and (e.get("user") or "").strip():
+                return {}
+            return {"offer": "update", "site": site}
+        # save
+        if not self.autofill_unlock(f"To save your login for {site} in My Journal."):
+            return {}
+        from urllib.parse import urlsplit
+        parts = urlsplit(url)
+        e = self.autofill_same_user(host, user, password)
+        updated = e is not None
+        if e is None:
+            e = {"id": new_id(), "site": site, "user": user, "password": password,
+                 "url": f"{parts.scheme}://{parts.netloc}", "notes": ""}
+            self.vault["entries"].append(e)
+        elif e.get("password") == password and (e.get("user") or "").strip():
+            return {"saved": True, "updated": False}
+        if user.strip() and not (e.get("user") or "").strip():
+            e["user"] = user
+        e["password"] = password
+        e["changed"] = dt.date.today().isoformat()
+        self.vault_save()
+        self.save_now()
+        if self.book.mode == "passwords":
+            self.book.render_spread()
+        return {"saved": True, "updated": updated}
+
+    def autofill_lock_again(self):
+        if not self.book.isVisible():
+            self.vault_lock()
+
+    def autofill_setup(self):
+        folder = Autofill.extension_dir()
+        QApplication.clipboard().setText("chrome://extensions")
+        if ConfirmBox.ask(self, self.book, "Fill logins in your browser",
+                          "Add My Journal to your browser once:\n"
+                          "1. Paste chrome://extensions into the address bar (it's copied for you).\n"
+                          "2. Turn on Developer mode, top right.\n"
+                          "3. Choose Load unpacked, and pick the folder that opens.\n"
+                          "After that, signing in to a site you've a login for, My Journal offers to fill it in.",
+                          yes="Open the folder", no="Close"):
+            os.startfile(folder)
+
+    def quit(self):
+        self.save_now()
+        self.clear_copied()
+        self.quitting = True        # windows close for good now, instead of tucking away
+        if self.tray:
+            self.tray.hide()
+        self.qapp.exit(0)
+
+
+def main():
+    if sys.platform == "win32":
+        try:  # its own taskbar entry instead of grouping with Python
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MyJournal.App")
+        except Exception:
+            pass
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    qapp = QApplication(sys.argv)
+    qapp.setApplicationName("My Journal")
+    name = "MyJournal-" + uuid.uuid5(uuid.NAMESPACE_URL, os.path.abspath(DATA_PATH)).hex[:12]
+    if QLocalSocket:                                 # already running (maybe in the tray)? bring it up
+        sock = QLocalSocket()
+        sock.connectToServer(name)
+        if sock.waitForConnected(400):
+            sock.write(b"show")
+            sock.waitForBytesWritten(400)
+            sock.disconnectFromServer()
+            return
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.kernel32.CreateMutexW(None, False, "MyJournalAppMutex")
+        except Exception:
+            pass
+    holder = {}
+    if QLocalServer:
+        QLocalServer.removeServer(name)              # clear a leftover from a crash
+        server = QLocalServer()
+
+        def knock():
+            server.nextPendingConnection()
+            if "app" in holder:
+                holder["app"].show_main()
+            elif QApplication.activeModalWidget():    # still asking for the password
+                QApplication.activeModalWidget().raise_()
+                QApplication.activeModalWidget().activateWindow()
+        server.newConnection.connect(knock)
+        server.listen(name)
+    app = holder["app"] = App(qapp, startup="--startup" in sys.argv)
+    if QLocalServer:
+        app.server = server
+    report = os.environ.get("JOURNAL_SELFTEST")        # for checking a packaged build: write a report, then quit
+    if report:
+        def selftest():
+            with open(report, "w", encoding="utf-8") as f:
+                json.dump({"version": APP_VERSION, "frozen": bool(FROZEN), "data": DATA_PATH,
+                           "data_encrypted": open(DATA_PATH, "rb").read().startswith(Vault.LOCKED),
+                           "sounds": {k: [fx.status().name for fx in v][:1] + [len(v)] for k, v in app.sounds.effects.items()},
+                           "folder": app.store.place.folder, "folder_offline": app.store.offline,
+                           "tray": bool(app.tray and app.tray.isVisible()), "book": app.book.isVisible(),
+                           "fonts": [app.fonts.hand.family(), app.fonts.script.family()]}, f, indent=1)
+            app.quit()
+        QTimer.singleShot(4000, selftest)
+    sys.exit(qapp.exec())
+
+
+if __name__ == "__main__":
+    main()
