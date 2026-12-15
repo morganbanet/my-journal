@@ -2043,6 +2043,9 @@ def todo_menu(content, t, edit, e):
     m = paper_menu(content.app, content.page)
     m.addAction("Edit", edit)
     m.addAction("Not done yet" if t["done"] else "Mark as done", lambda: book.toggle_todo(t))
+    if not t["done"]:
+        other = "soon" if todo_section(t) == "today" else "today"
+        m.addAction(f"Move to {other.title()}", lambda: book.move_todo(t, other))
     if t["done"]:
         if t.get("archived"):
             m.addAction("Back to Done", lambda: book.archive_todo(t, False))
@@ -2079,7 +2082,7 @@ def search_todos(app, q):
         text = t["text"].replace("\n", " ")
         if not all(w in text.lower() + " " + when.lower() for w in words):
             continue
-        where = ("archived" if t.get("archived") else "done") if t["done"] else "to do"
+        where = ("archived" if t.get("archived") else "done") if t["done"] else f"to do {todo_section(t)}"
         added = day_text(t.get("created"))
         detail = " · ".join(x for x in (f"done {when}" if when else "", f"added {added}" if added else "") if x)
         out.append({"kind": "hit", "title": text, "todo": t, "snip": (detail, "", ""), "info": where,
@@ -2088,7 +2091,17 @@ def search_todos(app, q):
     return out
 
 
+SECTIONS_TODO = (("today", "Today"), ("soon", "Soon"))
+
+
+def todo_section(t):
+    """Which list a task is on: "today" or "soon" (tasks from before there were two are today's)."""
+    return "soon" if t.get("when") == "soon" else "today"
+
+
 class TodoContent(Content):
+    """The left page of To-Do: Today and Soon, each with its own "add a task…" line. Drag a task to move it
+    between them (or up and down); click it to change its words."""
     key = "todo"
     scrollbar = True
 
@@ -2100,28 +2113,46 @@ class TodoContent(Content):
         self.tw = pg.x1 - self.tx - 24
         app.store.todos[:] = [t for t in app.store.todos if t["text"].strip()]
         self.editing = None
-        self.entry = PaperLineEdit(pg, app, book.new_task_draft, "add a task…")
-        self.entry.textChanged.connect(lambda s: setattr(book, "new_task_draft", s))
-        self.entry.returnPressed.connect(book.add_todo)
-        self.entry.show()
-        self.widgets.append(self.entry)
+        self.drag = None            # a task being dragged: {"t", "k", "start", "moving"}
+        self.drop = None            # where it would land: (section, index)
+        self.drag_pos = None
+        self.entries = {}
+        for key, _ in SECTIONS_TODO:
+            ed = PaperLineEdit(pg, app, book.todo_drafts.get(key, ""), "add a task…")
+            ed.textChanged.connect(lambda s, key=key: book.todo_drafts.__setitem__(key, s))
+            ed.returnPressed.connect(lambda key=key: book.add_todo(key))
+            ed.show()
+            self.entries[key] = ed
+            self.widgets.append(ed)
+        self.entry = self.entries["today"]
         self.rebuild()
 
     def rebuild(self):
+        """self.rows: (task, k, lines, section); self.heads[section] = heading's row; self.new_ks[section] = its
+        "add a task…" row. Today first, then a gap, then Soon."""
         pg = self.page
-        self.rows, k = [], 0
-        for t in [t for t in self.app.store.todos if not t["done"]]:
-            lines = wrap_text(self.fm, t["text"], self.tw)
-            self.rows.append((t, k, lines))
-            k += len(lines)
-        self.new_k = k
-        self.max_scroll = max(0.0, pg.rule_y(k + 2) - (pg.h - 30))
+        todo = [t for t in self.app.store.todos if not t["done"]]
+        self.rows, self.heads, self.new_ks, k = [], {}, {}, 0
+        for i, (key, _) in enumerate(SECTIONS_TODO):
+            if i:
+                k += 1                                     # a blank line between the two
+            self.heads[key] = k
+            k += 1
+            for t in (t for t in todo if todo_section(t) == key):
+                lines = wrap_text(self.fm, t["text"], self.tw)
+                self.rows.append((t, k, lines, key))
+                k += len(lines)
+            self.new_ks[key] = k
+            k += 1
+        self.new_k = self.new_ks["today"]
+        self.max_scroll = max(0.0, pg.rule_y(k + 1) - (pg.h - 30))
         self.scroll = min(self.scroll, self.max_scroll)
         self.place()
 
     def place(self):
         pg = self.page
-        self.entry.place(self.tx, pg.baseline(self.new_k) - self.scroll, self.tw)
+        for key, ed in self.entries.items():
+            ed.place(self.tx, pg.baseline(self.new_ks[key]) - self.scroll, self.tw)
         if self.editing:
             ed, k = self.editing[1], self.editing[2]
             ed.place(self.tx, pg.baseline(k) - self.scroll, self.tw)
@@ -2132,7 +2163,7 @@ class TodoContent(Content):
 
     def items(self):
         pg, out = self.page, []
-        for t, k, lines in self.rows:
+        for t, k, lines, _ in self.rows:
             top = pg.row_top(k) - self.scroll
             out.append((QRectF(self.tx, top, self.tw, len(lines) * pg.L), ("text", t["id"]),
                         lambda t=t, k=k: self.start_edit(t, k)))
@@ -2153,19 +2184,92 @@ class TodoContent(Content):
         if row:
             todo_menu(self, row[0], lambda: self.start_edit(row[0], row[1]), e)
 
+    # -- dragging a task to Today or Soon
+    def press(self, e):
+        pos = e.position()
+        if e.type() != QEvent.Type.MouseButtonDblClick and not (self.bar_shown() and self.bar_track().adjusted(-7, 0, 7, 0).contains(pos)):
+            key, _ = self.hit(pos)
+            row = next((r for r in self.rows if key and key[0] == "text" and r[0]["id"] == key[1]), None)
+            if row:
+                self.drag = {"t": row[0], "k": row[1], "start": pos, "moving": False}
+                return
+        super().press(e)
+
+    def drop_at(self, pos):
+        """(section, index) for a task dropped at pos: the list whose part of the page it's over, and how many
+        of that list's other tasks sit above it."""
+        pg, y = self.page, pos.y() + self.scroll
+        section = "soon" if y >= pg.row_top(self.heads["soon"]) - pg.L * .5 else "today"
+        mine = [r for r in self.rows if r[3] == section and r[0] is not self.drag["t"]]
+        index = sum(1 for _, k, lines, _ in mine if pg.row_top(k) + len(lines) * pg.L / 2 < y)
+        return section, index
+
+    def move(self, e):
+        d = self.drag
+        if d is not None:
+            if not (e.buttons() & Qt.MouseButton.LeftButton):
+                self.drag = None
+            else:
+                pos = e.position()
+                if not d["moving"] and (pos - d["start"]).manhattanLength() > 8:
+                    d["moving"] = True
+                if d["moving"]:
+                    pg = self.page
+                    if pos.y() < pg.ty and self.scroll > 0:                    # near the edges: scroll along
+                        self.set_scroll(self.scroll - pg.L / 2)
+                    elif pos.y() > pg.h - 40 and self.scroll < self.max_scroll:
+                        self.set_scroll(self.scroll + pg.L / 2)
+                    self.drop, self.drag_pos = self.drop_at(pos), pos
+                    self.page.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.page.update()
+                return
+        super().move(e)
+
+    def release(self, e):
+        d = self.drag
+        if d is not None:
+            self.drag, drop, self.drop, self.drag_pos = None, self.drop, None, None
+            if d["moving"]:
+                self.page.setCursor(Qt.CursorShape.ArrowCursor)
+                if drop:
+                    self.book.move_todo(d["t"], *drop)
+                else:
+                    self.page.update()
+            else:
+                self.start_edit(d["t"], d["k"])
+            return
+        super().release(e)
+
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
         pg.paint_header(p, "To-Do", "little things to get done", self.scroll)
         paint_find_link(p, self, self.find_rect())
         pg.draw_rules(p, self.scroll)
-        hover_id = self.hover[1] if self.hover else None
-        for t, k, lines in self.rows:
+        sfm = QFontMetricsF(f.hand_small)
+        dragging = self.drag and self.drag["moving"]
+        for key, name in SECTIONS_TODO:                  # the two headings, with how many are on each
+            y = pg.baseline(self.heads[key]) - self.scroll
+            target = dragging and self.drop and self.drop[0] == key
+            p.setFont(f.hand)
+            p.setPen(T.red if target else T.ink)
+            p.drawText(QPointF(pg.x0, y), name)
+            w = self.fm.horizontalAdvance(name)
+            p.setPen(QPen(qc(T.red if target else T.ink, 170), 1.3))
+            p.drawLine(QPointF(pg.x0, y + 4), QPointF(pg.x0 + w + 6, y + 3))
+            n = sum(1 for r in self.rows if r[3] == key)
+            if n:
+                p.setFont(f.hand_small)
+                p.setPen(T.pencil)
+                p.drawText(QPointF(pg.x0 + w + 14, y), str(n))
+        hover_id = self.hover[1] if self.hover and not dragging else None
+        for t, k, lines, _ in self.rows:
             paint_flash(p, self, t, k, len(lines))
+            moving = dragging and self.drag["t"] is t
             paint_checkbox(p, T, self.box_rect(k), False, t["id"])
             if self.editing and self.editing[0] is t:
                 continue
             p.setFont(f.hand)
-            p.setPen(T.ink)
+            p.setPen(T.faint if moving else T.ink)
             for j, line in enumerate(lines):
                 p.drawText(QPointF(self.tx, pg.baseline(k + j) - self.scroll), line)
             if hover_id == t["id"]:
@@ -2173,7 +2277,28 @@ class TodoContent(Content):
                 p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
         p.setFont(f.hand)
         p.setPen(T.pencil)
-        p.drawText(QPointF(pg.x0 + 1, pg.baseline(self.new_k) - self.scroll), "+")
+        for key in self.new_ks:
+            p.drawText(QPointF(pg.x0 + 1, pg.baseline(self.new_ks[key]) - self.scroll), "+")
+        if dragging and self.drop:                       # where it'll go: a red line between tasks
+            section, index = self.drop
+            mine = [r for r in self.rows if r[3] == section and r[0] is not self.drag["t"]]
+            y = pg.row_top(mine[index][1] if index < len(mine) else self.new_ks[section]) - self.scroll + 2
+            pen = QPen(T.red, 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(pg.x0 - 4, y), QPointF(pg.x1 - 20, y))
+            p.setBrush(T.red)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(pg.x0 - 4, y), 3, 3)
+        if dragging and self.drag_pos is not None:       # the task, following the pointer
+            text = self.fm.elidedText(self.drag["t"]["text"], Qt.TextElideMode.ElideRight, 260)
+            r = QRectF(self.drag_pos.x() + 14, self.drag_pos.y() + 6, self.fm.horizontalAdvance(text) + 16, self.fm.height() + 6)
+            p.setPen(QPen(qc(T.ink, 60), 1))
+            p.setBrush(qc(T.paper_light, 235))
+            p.drawRoundedRect(r, 5, 5)
+            p.setFont(f.hand)
+            p.setPen(T.ink)
+            p.drawText(QPointF(r.left() + 8, r.top() + 3 + self.fm.ascent()), text)
 
     def start_edit(self, t, k):
         state = {"done": False}
@@ -2197,7 +2322,7 @@ class TodoContent(Content):
         self.page.update()
 
     def focus(self):
-        self.entry.setFocus()
+        self.entries.get(self.book.todo_focus, self.entry).setFocus()
 
 
 class DoneContent(Content):
@@ -3650,7 +3775,8 @@ class BookWindow(QWidget):
         self.app = app
         self.mode = "journal"
         self.flipping = False
-        self.new_task_draft = ""
+        self.todo_drafts = {}       # To-Do: what's typed on Today's and Soon's "add a task" lines
+        self.todo_focus = "today"   # ...and which one to go back to
         self.todo_archive = False   # To-Do: the Done page showing the archive
         self.todo_flash = None      # ...and the task just picked in Find, highlighted for a moment
         self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
@@ -4357,14 +4483,31 @@ class BookWindow(QWidget):
             self.app.store.todos.remove(t)
         self.todos_changed()
 
-    def add_todo(self):
-        text = self.new_task_draft.strip()
+    def add_todo(self, section="today"):
+        text = self.todo_drafts.get(section, "").strip()
         if not text:
             return
-        self.app.store.todos.append({"id": new_id(), "text": text, "done": False,
+        self.app.store.todos.append({"id": new_id(), "text": text, "done": False, "when": section,
                                      "created": dt.datetime.now().isoformat()})
-        self.new_task_draft = ""
+        self.todo_drafts[section] = ""
+        self.todo_focus = section
         self.todos_changed(focus=True)
+
+    def move_todo(self, t, section, index=None):
+        """Put a task on Today or Soon, index-th among that list's others (None: at the end)."""
+        todos = self.app.store.todos
+        if t not in todos:
+            return
+        others = [x for x in todos if not x["done"] and x is not t and todo_section(x) == section]
+        t["when"] = section
+        todos.remove(t)
+        if index is not None and index < len(others):
+            todos.insert(todos.index(others[index]), t)
+        elif others:
+            todos.insert(todos.index(others[-1]) + 1, t)
+        else:
+            todos.append(t)
+        self.todos_changed()
 
     def clear_done(self):
         n = sum(1 for t in self.app.store.todos if t["done"] and not t.get("archived"))

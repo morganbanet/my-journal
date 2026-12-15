@@ -82,7 +82,9 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 
 ### To-Do
 
-Type on the "add a task…" line and press Enter. Click a box to tick a task off, and it moves to the **Done** page with a line through it.
+The To-Do page has two lists: **Today** and **Soon**, each with its own "add a task…" line. Type on one and press Enter to add a task to that list. Click a box to tick a task off, and it moves to the **Done** page with a line through it.
+
+- **Moving tasks:** drag a task by its words to the other list, or up and down within its own. A red line shows where it'll go, and the list it'll land in lights up. Right-click → **Move to Soon** / **Move to Today** does the same. Tasks from before there were two lists are on Today.
 
 - **When it was done:** ticking a task off pencils in when you did it at the end of its line on the Done page: *today, 21:42*, *yesterday, 9:05 am*, *14 Dec, 18:30*, or the year too for older ones. Unticking it (click its box again) puts it back on the list and forgets the time. Tasks ticked off before this version have no time.
 - **Newest at the top:** click **oldest at the top** at the top of the Done page to switch it to **newest at the top**, so what you finished most recently comes first. Click again to switch back. The To-Do list itself stays in the order you wrote it.
