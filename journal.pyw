@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -3881,7 +3881,37 @@ def paint_switch(p, T, r, v):
     p.drawEllipse(QPointF(kx, r.center().y()), r.height() / 2 - 3.5, r.height() / 2 - 3.5)
 
 
-class SettingsContent(Content):
+class ScrollingRows(Content):
+    """A page laid out in rows (Settings, This Journal) that scrolls, wheel and scroll bar, when there are more
+    rows than fit: with bigger handwriting (Linux's fonts) or a smaller screen. Subclasses lay themselves out as
+    if unscrolled, in rows_items() and paint_rows(); this moves it all up by the scroll."""
+    scrollbar = True
+
+    def row_count(self):
+        return 0
+
+    def fit(self):
+        pg = self.page
+        self.max_scroll = max(0.0, pg.rule_y(self.row_count()) + 14 - (pg.h - 34))
+        self.scroll = min(self.scroll, self.max_scroll)
+
+    def at(self, pos):
+        """A point on the page, as it'd be with the page unscrolled."""
+        return QPointF(pos.x(), pos.y() + self.scroll)
+
+    def items(self):
+        return [(r.translated(0, -self.scroll), key, action) for r, key, action in self.rows_items()]
+
+    def paint(self, p):
+        self.fit()
+        p.save()
+        p.translate(0, -self.scroll)
+        self.paint_rows(p)
+        p.restore()
+        self.paint_scrollbar(p)
+
+
+class SettingsContent(ScrollingRows):
     TOGGLES = [("rules", "Ruled lines", "the faint lines you write on"),
                ("margin", "Margin line", "the line down the side of each page"),
                ("title_page", "Title page", "the “My Journal” page at the front"),
@@ -3900,6 +3930,10 @@ class SettingsContent(Content):
         self.toggle_k = self.theme_k + len(THEMES) + 1
         self.dragging = None                     # the volume being dragged: "typing_volume" or "page_volume"
         self.last_preview = 0.0
+        self.fit()
+
+    def row_count(self):
+        return self.toggle_k + len(self.TOGGLES) * 2
 
     def track(self, vol):
         """A sound's volume slider, on its own row between the name and the switch."""
@@ -3923,7 +3957,7 @@ class SettingsContent(Content):
 
     def press(self, e):
         for vol in VOLUMES.values():
-            if self.track(vol).adjusted(-10, -12, 10, 12).contains(e.position()):
+            if self.track(vol).adjusted(-10, -12, 10, 12).contains(self.at(e.position())):
                 self.dragging = vol
                 self.set_volume(vol, e.position().x())
                 return
@@ -3944,7 +3978,7 @@ class SettingsContent(Content):
         pg = self.page
         return QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24)
 
-    def items(self):
+    def rows_items(self):
         pg, out = self.page, []
         for i, key in enumerate(THEMES):
             k = self.theme_k + i
@@ -3971,10 +4005,13 @@ class SettingsContent(Content):
         anim.setEndValue(1.0 if on else 0.0)
         anim.start()
 
-    def paint(self, p):
+    def paint_rows(self, p):
         pg, T, f, app = self.page, self.T, self.f, self.app
-        pg.paint_header(p, "Settings", "make it yours")
-        pg.draw_rules(p)
+        p.save()
+        p.translate(0, self.scroll)                  # (the header and the ruled lines take the scroll themselves)
+        pg.paint_header(p, "Settings", "make it yours", self.scroll)
+        pg.draw_rules(p, self.scroll)
+        p.restore()
         fm = QFontMetricsF(f.hand)
         p.setFont(f.hand)
         p.setPen(T.ink)
@@ -4038,12 +4075,16 @@ class SettingsContent(Content):
         p.restore()
 
 
-class AboutContent(Content):
+class AboutContent(ScrollingRows):
     SWITCHES = ("ask_password", "lock_minimize", "lock_close")
 
     def setup(self):
         self.knob = {k: 1.0 if self.app.settings.get(k) else 0.0 for k in self.SWITCHES}
         self.anims = {}
+        self.fit()
+
+    def row_count(self):
+        return len(self.rows())
 
     def flip(self, key):
         self.app.toggle_setting(key)
@@ -4115,7 +4156,7 @@ class AboutContent(Content):
                 ("text", "a password-locked copy of everything, to keep safe", f.hand_small, T.pencil)]
         return out
 
-    def items(self):
+    def rows_items(self):
         pg, fm = self.page, QFontMetricsF(self.f.hand)
         out = []
         for k, row in enumerate(self.rows()):
@@ -4167,10 +4208,13 @@ class AboutContent(Content):
                 p.drawEllipse(ring)
                 p.restore()
 
-    def paint(self, p):
+    def paint_rows(self, p):
         pg, T, f = self.page, self.T, self.f
-        pg.paint_header(p, "This Journal", "a few numbers")
-        pg.draw_rules(p)
+        p.save()
+        p.translate(0, self.scroll)                  # (the header and the ruled lines take the scroll themselves)
+        pg.paint_header(p, "This Journal", "a few numbers", self.scroll)
+        pg.draw_rules(p, self.scroll)
+        p.restore()
         for k, row in enumerate(self.rows()):
             if row[0] == "switch":
                 paint_switch(p, T, QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24), self.knob[row[4]])
