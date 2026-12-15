@@ -2991,12 +2991,27 @@ class NoteListContent(Content):
                                   ord(note["id"][-1]) % 2 == 0, ord(note["id"][0]))
             else:
                 p.fillRect(QRectF(r.x(), r.y(), r.width(), r.height() * .14), shade(col, .93))
-            lines = [ln[:34] for ln in note["text"].strip().splitlines()][:3] or ["(empty)"]
+            # the note's words, wrapped to the little note and as many lines as fit (… if there's more)
+            fm = QFontMetricsF(f.mini)
+            text_r = QRectF(r.x() + 10, r.y() + r.height() * .14 + 6, r.width() - 20, 0)
+            text_r.setBottom(r.bottom() - 6)
+            text = re.sub(r"\n{3,}", "\n\n", note["text"].strip().replace("\r", "").replace("\t", "    "))
+            lines = wrap_text(fm, text, text_r.width()) if text else ["(empty)"]
+            fit = max(1, int(text_r.height() // fm.lineSpacing()))
+            if len(lines) > fit:
+                lines = lines[:fit]
+                while len(lines) > 1 and not lines[-1].strip():   # (the … on a line with words, not a blank one)
+                    lines.pop()
+                last = lines[-1].rstrip()
+                lines[-1] = fm.elidedText(last + " …", Qt.TextElideMode.ElideRight, text_r.width()) \
+                    if fm.horizontalAdvance(last + " …") > text_r.width() else last + " …"
+            p.save()
+            p.setClipRect(r.adjusted(1, 1, -1, -1))
             p.setFont(f.mini)
             p.setPen(T.ink if visible else T.pencil)
-            fm = QFontMetricsF(f.mini)
             for j, ln in enumerate(lines):
-                p.drawText(QPointF(r.x() + 10, r.y() + r.height() * .14 + 6 + fm.ascent() + j * fm.lineSpacing()), ln)
+                p.drawText(QPointF(text_r.x(), text_r.y() + fm.ascent() + j * fm.lineSpacing()), ln)
+            p.restore()
             p.setFont(f.num)
             p.setPen(T.pencil)
             p.drawText(QPointF(r.x() + 2, r.bottom() + 20), "on your desktop" if visible else "tucked away  ·  click to show")
