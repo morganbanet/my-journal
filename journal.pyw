@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -4340,7 +4340,8 @@ class FlipOverlay(QWidget):
         self.anim.finished.connect(self._done)
         self.hide()
 
-    def start(self, src, dst, old_src, old_dst, new_dst, after):
+    def start(self, src, dst, old_src, old_dst, new_dst, after, duration=850):
+        self.anim.setDuration(duration)
         self.src_rect, self.dst_rect = QRectF(src.geometry()), QRectF(dst.geometry())
         self.old_src, self.old_dst, self.new_dst = old_src, old_dst, new_dst
         self.after = after
@@ -4542,7 +4543,9 @@ class BookWindow(QWidget):
         self.right = PageView(self, "right", self.right_rect)
         self.overlay = FlipOverlay(self)
         self.shop_note = ShoppingNote(self)
-        self.wheel_sum, self.wheel_at = 0, 0.0          # the scroll wheel, turning pages
+        self.wheel_sum, self.wheel_at, self.wheel_pending = 0, 0.0, 0   # the scroll wheel, turning pages
+        self.wheel_log = []                             # (when the last few notches came, for its speed)
+        self.wheel_stopped = 0                          # (a flick's direction, once it's stopped at today)
         for key, step in (("PgUp", -1), ("PgDown", 1)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
@@ -5238,7 +5241,7 @@ class BookWindow(QWidget):
         if hasattr(self, "shop_note"):
             self.shop_note.refresh()
 
-    def flip(self, direction, change=None, after=None):
+    def flip(self, direction, change=None, after=None, duration=850):
         if self.flipping:
             return
         if change is None:
@@ -5256,23 +5259,70 @@ class BookWindow(QWidget):
         self.render_spread()
         new_dst = dst.grab()
         self.app.sounds.play("page")
-        self.overlay.start(src, dst, old_src, old_dst, new_dst, after)
+        self.overlay.start(src, dst, old_src, old_dst, new_dst, after, duration)
 
     def wheel_turn(self, e):
-        """The scroll wheel turns the journal's pages, a spread for each notch (like Page Down / Page Up).
-        Turns asked for while a page is still turning are dropped, so a long spin turns page after page
-        rather than racing ahead; a touchpad turns one once it's scrolled as far as a notch."""
+        """The scroll wheel turns the journal's pages: down for the next, up for the ones before. It speeds up
+        with you: scroll slowly and each notch turns one spread; flick the wheel and each notch counts for
+        more, and the pages riffle through. Every notch counts, even while a page is turning. A touchpad
+        turns one each time it's scrolled as far as a notch."""
         now = time.monotonic()
-        if self.mode != "journal" or self.flipping or now - self.wheel_at > .4:
-            self.wheel_sum = 0
-        self.wheel_at = now
-        if self.mode != "journal" or self.flipping:
+        if self.mode != "journal":
+            self.wheel_sum = self.wheel_pending = 0
             return
-        self.wheel_sum += e.angleDelta().y()
-        if abs(self.wheel_sum) >= 120:
-            step = -1 if self.wheel_sum > 0 else 1
+        gap = now - self.wheel_at
+        if gap > .4:
             self.wheel_sum = 0
-            self.flip(step)
+        if gap > .3:
+            self.wheel_stopped = 0                  # (a new scroll, not the end of the last flick)
+        self.wheel_at = now
+        self.wheel_sum += e.angleDelta().y()
+        notches = int(self.wheel_sum / 120)
+        if not notches:
+            return
+        self.wheel_sum -= notches * 120
+        d = -1 if notches > 0 else 1                               # (down: forwards)
+        if d == self.wheel_stopped:
+            return                                  # the rest of a flick that's stopped at today
+        if self.wheel_pending and (self.wheel_pending > 0) != (d > 0):
+            self.wheel_pending, self.wheel_log = 0, []
+            return                                  # the other way during a flick: just stop it
+        self.wheel_log = [(t, k) for t, k in self.wheel_log if now - t < .3] + [(now, abs(notches))]
+        rate = sum(k for _, k in self.wheel_log) / .3              # notches a second, just now
+        accel = 1 if rate < 7 else 2 if rate < 14 else 4 if rate < 24 else 6
+        self.wheel_pending = max(-300, min(300, self.wheel_pending + d * abs(notches) * accel))
+        if not self.flipping:
+            self.wheel_next()
+
+    def wheel_next(self):
+        """Turn towards where the wheel's taken you, then carry on if there's further to go: the further it
+        is, the more spreads at a time and the quicker each turn, so even a long flick lands in a second
+        or two. A flick forwards stops at today, rather than running on into the empty days ahead."""
+        n = self.wheel_pending
+        if not n or self.mode != "journal":
+            self.wheel_pending = 0
+            return
+        d = 1 if n > 0 else -1
+        a = abs(n)
+        k = 1 if a < 3 else max(2, min(50, round(a / 3)))       # spreads to turn at once
+        if d < 0:
+            k = min(k, (self.spread - self.base()) // 2)
+            if k <= 0:                              # already at the front of the book
+                self.wheel_pending = 0
+                return
+        elif not self.newest_first():
+            today = self.today_spread()
+            if self.spread < today:
+                k = min(k, (today - self.spread) // 2)
+                if self.spread + 2 * k >= today and a > k:
+                    n, self.wheel_stopped = d * k, d   # (and that's where a flick stops)
+            else:
+                k, n = 1, d                         # past today: a notch at a time
+        self.wheel_pending = n - d * k
+
+        def change():
+            self.spread += 2 * d * k
+        self.flip(d, change, after=self.wheel_next, duration=450 if a == 1 else max(140, 320 - 14 * a))
 
     def wheelEvent(self, e):
         self.wheel_turn(e)                          # (over the leather round the pages too)
