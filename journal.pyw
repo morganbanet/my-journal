@@ -31,7 +31,7 @@ from PySide6.QtCore import QProcess, QStandardPaths, QMimeData, QByteArray, Qt, 
 from PySide6.QtGui import (QDesktopServices, QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
-                           QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QMouseEvent)
+                           QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QTextOption, QMouseEvent)
 from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
                                QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog, QGraphicsView, QGraphicsScene, QGraphicsItem)
 try:
@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -351,6 +351,9 @@ class Autofill:
               "glitch.me", "neocities.org", "wordpress.com", "tumblr.com", "substack.com", "myshopify.com",
               "s3.amazonaws.com", "workers.dev", "fly.dev", "repl.co", "ngrok.io", "ngrok-free.app")
     TWO_PART = ("co", "com", "net", "org", "gov", "ac", "edu", "ltd", "plc", "me", "nhs", "sch", "nic")
+    # three-part endings that many separate sites share, like co.uk: universal-credit.service.gov.uk is one site,
+    # and the tax service at www.tax.service.gov.uk another
+    THREE_PART = ("service.gov.uk", "campaign.gov.uk", "blogspot.co.uk")
 
     @classmethod
     def base(cls, host):
@@ -362,6 +365,9 @@ class Autofill:
         for shared in cls.SHARED:
             if host == shared or host.endswith("." + shared):
                 return host
+        for end in cls.THREE_PART:
+            if host.endswith("." + end):
+                return ".".join(parts[-4:])
         n = 3 if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in cls.TWO_PART else 2
         return ".".join(parts[-n:])
 
@@ -3482,14 +3488,102 @@ class ShopArchiveContent(Content):
         p.restore()
 
 
-def make_password(n=20):
-    """A strong random password: upper and lower case letters, digits and symbols."""
-    sets = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "!@#$%^&*-_=+?")
+# the kinds of character the password maker can use: (key, what it's called, the characters)
+PW_SETS = (("upper", "A–Z", string.ascii_uppercase),
+           ("lower", "a–z", string.ascii_lowercase),
+           ("digits", "0–9", string.digits),
+           ("symbols", "symbols  # % & ?", string.punctuation),
+           ("extended", "extended ASCII  é ß ¿", "".join(chr(c) for c in range(161, 256) if c != 173)))
+PW_MAX = 128
+# a passphrase: words from the EFF's long list (7,776 words, so each adds about 12.9 bits), and what goes between
+PP_MIN, PP_MAX = 1, 40
+PP_SEPS = (("-", "-"), (" ", "space"), (".", "."), ("_", "_"), ("", "none"))
+PP_CASES = (("lower", "lower"), ("title", "Title"), ("upper", "UPPER"), ("mixed", "mIxEd"))
+PW_DEFAULT = {"kind": "password", "length": 20, "upper": True, "lower": True, "digits": True, "symbols": True,
+              "extended": False, "words": 6, "sep": "-", "case": "lower", "number": False}
+_WORDS = []
+
+
+def passphrase_words():
+    """The EFF's long word list (CC BY 3.0 US, www.eff.org/dice), read once when first needed."""
+    if not _WORDS:
+        with open(os.path.join(RES_DIR, "words", "eff_large_wordlist.txt"), encoding="utf-8") as f:
+            _WORDS.extend(w for w in (line.strip() for line in f) if w)
+    return _WORDS
+
+
+def password_options(raw=None):
+    """The password maker's choices, made safe: a length of 1 to 128, and at least one kind of character."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(PW_DEFAULT)
+    for key, lo, hi in (("length", 1, PW_MAX), ("words", PP_MIN, PP_MAX)):
+        try:
+            out[key] = max(lo, min(hi, int(raw.get(key, out[key]))))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    for key in [k for k, _, _ in PW_SETS] + ["number"]:
+        if key in raw:
+            out[key] = bool(raw[key])
+    if raw.get("kind") in ("password", "passphrase"):
+        out["kind"] = raw["kind"]
+    if raw.get("sep") in [sep for sep, _ in PP_SEPS]:
+        out["sep"] = raw["sep"]
+    if raw.get("case") in [c for c, _ in PP_CASES]:
+        out["case"] = raw["case"]
+    if not any(out[k] for k, _, _ in PW_SETS):
+        out["lower"] = True
+    return out
+
+
+def make_secret(opts):
+    """A new password or passphrase, as the password maker's choices say."""
+    o = password_options(opts)
+    if o["kind"] == "passphrase":
+        return make_passphrase(o["words"], o["sep"], o["case"], o["number"])
+    return make_password(o["length"], o["upper"], o["lower"], o["digits"], o["symbols"], o["extended"])
+
+
+def secret_bits(opts):
+    """About how strong a password or passphrase made with these choices is, in bits."""
+    o = password_options(opts)
+    if o["kind"] == "passphrase":
+        words = passphrase_words()
+        bits = o["words"] * math.log2(len(words)) + (math.log2(10 * o["words"]) if o["number"] else 0)
+        if o["case"] == "mixed":                      # each letter upper or lower: a bit a letter
+            bits += o["words"] * sum(len(w) - w.count("-") for w in words) / len(words)
+        return bits
+    pool = sum(len(chars) for key, _, chars in PW_SETS if o[key])
+    return o["length"] * math.log2(pool)
+
+
+def make_passphrase(words=6, sep="-", case="lower", number=False):
+    """Words picked at random from the EFF's list, e.g. "tidy-cradle-gnarly-ozone-mosaic-thread", in lower
+    case, Title Case, UPPER CASE or mIxEd case (each letter upper or lower at random)."""
+    rnd = secrets.SystemRandom()
+    pick = [rnd.choice(passphrase_words()) for _ in range(max(PP_MIN, min(PP_MAX, int(words))))]
+    if case == "title":
+        pick = [w.capitalize() for w in pick]
+    elif case == "upper":
+        pick = [w.upper() for w in pick]
+    elif case == "mixed":
+        pick = ["".join(c.upper() if rnd.random() < .5 else c for c in w) for w in pick]
+    if number:                                       # a digit on the end of one of them
+        i = rnd.randrange(len(pick))
+        pick[i] += str(rnd.randrange(10))
+    return sep.join(pick)
+
+
+def make_password(length=20, upper=True, lower=True, digits=True, symbols=True, extended=False):
+    """A strong random password of the kinds of character chosen, with one of each when it's long enough."""
+    chosen = {"upper": upper, "lower": lower, "digits": digits, "symbols": symbols, "extended": extended}
+    sets = [chars for key, _, chars in PW_SETS if chosen[key]] or [string.ascii_lowercase]
+    length = max(1, min(PW_MAX, int(length)))
+    rnd = secrets.SystemRandom()
+    pw = [rnd.choice(chars) for chars in sets] if length >= len(sets) else []
     pool = "".join(sets)
-    while True:
-        pw = "".join(secrets.choice(pool) for _ in range(n))
-        if all(any(c in s for c in pw) for s in sets):
-            return pw
+    pw += [rnd.choice(pool) for _ in range(length - len(pw))]
+    rnd.shuffle(pw)
+    return "".join(pw)
 
 
 def paint_padlock(p, T, cx, cy, s=1.0):
@@ -3574,16 +3668,35 @@ class PasswordListContent(Content):
             return 10, "unlock", self.app.vault_unlock
         return 8, "set up Passwords", self.app.vault_setup
 
+    GEN = "make a strong password"
+
+    def gen_rect(self):
+        """"make a strong password": at the end of the add-a-login line; while locked, under "unlock"."""
+        pg, fm = self.page, QFontMetricsF(self.f.hand_small)
+        w = fm.horizontalAdvance(self.GEN)
+        if self.app.vault is None:
+            k = self.lock_text()[0] + 2
+            x = (pg.x0 + pg.x1 - w) / 2 if self.app.store.vault else pg.x0
+            return QRectF(x, pg.row_top(k), w, pg.L)
+        return QRectF(pg.x1 - w, pg.row_top(1) - self.scroll, w, pg.L)
+
+    def paint_gen(self, p):
+        r, f, T = self.gen_rect(), self.f, self.T
+        p.setFont(f.hand_small)
+        p.setPen(shade(T.red, .75) if self.hover == ("gen", None) else T.red)
+        p.drawText(QPointF(r.left(), r.top() + self.page.base), self.GEN)
+
     def items(self):
         app, pg = self.app, self.page
         fm = QFontMetricsF(self.f.hand)
+        gen = (self.gen_rect(), ("gen", None), app.copy_strong_password)
         if app.vault is None:
             k, text, action = self.lock_text()
             w = fm.horizontalAdvance(text)
             x = (pg.x0 + pg.x1 - w) / 2 if app.store.vault else pg.x0
-            return [(QRectF(x, pg.baseline(k) - fm.ascent(), w, fm.height()), ("lock", None), action)]
+            return [(QRectF(x, pg.baseline(k) - fm.ascent(), w, fm.height()), ("lock", None), action), gen]
         out = [(QRectF(pg.x0, pg.row_top(1) - self.scroll, fm.horizontalAdvance("+ add a login"), pg.L),
-                ("add", None), app.add_login)]
+                ("add", None), app.add_login), gen]
         for i, row in enumerate(self.rows):
             r = QRectF(pg.x0 - 6, pg.row_top(self.LIST_K + i) - self.scroll + 2, pg.x1 - pg.x0 + 12, pg.L)
             if row[0] == "group":
@@ -3737,6 +3850,7 @@ class PasswordListContent(Content):
             p.setPen(shade(T.red, .75) if self.hover == ("lock", None) else T.red)
             r = self.items()[0][0]
             p.drawText(QPointF(r.left(), pg.baseline(k)), text)
+            self.paint_gen(p)
             return
         # search: a little magnifying glass
         y0 = pg.baseline(0) - self.scroll
@@ -3747,6 +3861,7 @@ class PasswordListContent(Content):
         p.setFont(f.hand)
         p.setPen(shade(T.red, .75) if self.hover == ("add", None) else T.red)
         p.drawText(QPointF(pg.x0, pg.baseline(1) - self.scroll), "+ add a login")
+        self.paint_gen(p)
         sfm = QFontMetricsF(f.hand_small)
         sel = self.book.vault_sel
         if not self.entries:
@@ -3827,7 +3942,7 @@ class PasswordListContent(Content):
 
 class PasswordDetailContent(Content):
     """The right page of Passwords: the chosen login, ready to edit."""
-    FIELDS = (("site", "site", "e.g. Gmail"), ("user", "username", "name or email"),
+    FIELDS = (("site", "name", "e.g. gmail"), ("user", "username", "name or email"),
               ("password", "password", ""), ("url", "website", "https://…"), ("group", "group", "e.g. Work, Shopping"))
     ROWS = {"site": 0, "user": 1, "password": 2, "url": 4, "group": 5}
     LABEL_W = 92
@@ -3906,7 +4021,7 @@ class PasswordDetailContent(Content):
     def blank_lines(self):
         """What the page says when no login's chosen, wrapped to the page."""
         text = ("Choose a login on the left, or add one." if self.app.vault is not None else
-                "Each login keeps a site, a username, a password and notes. Copying a password puts it "
+                "Each login keeps a name, a username, a password and notes. Copying a password puts it "
                 "on the clipboard for 30 seconds, then it's cleared, and it's kept out of "
                 + ("Windows' clipboard history." if IS_WIN else "clipboard history."))
         return wrap_text(QFontMetricsF(self.f.hand_small), text, self.page.x1 - self.page.x0)
@@ -7002,6 +7117,289 @@ class ConfirmBox(NotePaper, QDialog):
         return False                                # let Tab switch between the two answers
 
 
+class PasswordMakerBox(ConfirmBox):
+    """The password maker: a strong password or passphrase to paste anywhere. A password's length (1 to 128) and
+    kinds of character, or a passphrase's number of words and what goes between them, are yours to choose,
+    and kept for next time (and for the extension's maker too)."""
+    TAB_H, PW_H, INFO_H, LEN_H, OPT_H = 32, 112, 28, 44, 30
+
+    def __init__(self, app, parent):
+        super().__init__(app, parent, "Make a strong password",
+                         "Copy it to paste anywhere. It's cleared from the clipboard after 30 seconds.", "Copy", "Close")
+        self.opts = app.password_choices()
+        self.focus_key = "yes"
+        self.mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self.mono.setPointSizeF(11)
+        self.dragging = False
+        self.password = ""
+        self.new_password()
+
+    def extra_height(self):
+        return self.TAB_H + self.PW_H + self.INFO_H + self.LEN_H + 3 * self.OPT_H + 6
+
+    def phrase(self):
+        return self.opts["kind"] == "passphrase"
+
+    def new_password(self):
+        self.password = make_secret(self.opts)
+        self.update()
+
+    # where things go
+    def area(self):
+        r = self.paper()
+        return r.left() + self.PAD, r.top() + self.body_top + self.text_h + 8, r.width() - 2 * self.PAD
+
+    def tab_rects(self):
+        x, y, _ = self.area()
+        fm = QFontMetricsF(self.app.fonts.hand)
+        out = []
+        for kind in ("password", "passphrase"):
+            w = fm.horizontalAdvance(kind)
+            out.append((kind, QRectF(x, y, w, self.TAB_H - 4)))
+            x += w + 26
+        return out
+
+    def pw_rect(self):
+        x, y, w = self.area()
+        return QRectF(x, y + self.TAB_H, w, self.PW_H)
+
+    def new_rect(self):
+        x, y, w = self.area()
+        tw = QFontMetricsF(self.app.fonts.hand_small).horizontalAdvance("make another")
+        return QRectF(x + w - tw, y + self.TAB_H + self.PW_H + 1, tw, self.INFO_H)
+
+    def len_top(self):
+        return self.area()[1] + self.TAB_H + self.PW_H + self.INFO_H
+
+    def span(self):
+        """What the slider sets, and from what to what."""
+        return ("words", PP_MIN, PP_MAX) if self.phrase() else ("length", 1, PW_MAX)
+
+    def track(self):
+        x, _, w = self.area()
+        return QRectF(x + 70, self.len_top() + self.LEN_H / 2 - 1, w - 70 - 56, 2)
+
+    def knob_x(self):
+        key, lo, hi = self.span()
+        t = self.track()
+        return t.left() + (self.opts[key] - lo) / (hi - lo) * t.width()
+
+    def opt_rects(self):
+        """The choices under the slider: [(key, label, rect)]."""
+        x, _, w = self.area()
+        top = self.len_top() + self.LEN_H
+        if self.phrase():
+            fm = QFontMetricsF(self.app.fonts.hand_small)
+            out = []
+            for row, (kind, choices) in enumerate((("case", PP_CASES), ("sep", PP_SEPS))):
+                cx = x + fm.horizontalAdvance("between words") + 14
+                for val, label in choices:
+                    cw = fm.horizontalAdvance(label) + 16
+                    out.append((f"{kind}:{val}", label, QRectF(cx, top + row * self.OPT_H + 3, cw, self.OPT_H - 6)))
+                    cx += cw + 5
+            out.append(("opt:number", "add a number to one word", QRectF(x, top + 2 * self.OPT_H, w, self.OPT_H)))
+            return out
+        out = []
+        for i, (key, label, _) in enumerate(PW_SETS):
+            col, row = (i % 2, i // 2) if i < 4 else (0, 2)
+            out.append(("opt:" + key, label,
+                        QRectF(x + col * w / 2, top + row * self.OPT_H, w / 2 if i < 4 else w, self.OPT_H)))
+        return out
+
+    def hits(self):
+        t = self.track()
+        out = [("kind:" + k, r) for k, r in self.tab_rects()]
+        out += [("new", self.new_rect()), ("track", QRectF(t.left() - 10, t.top() - 14, t.width() + 20, 30))]
+        return out + [(key, r) for key, _, r in self.opt_rects()]
+
+    def button_at(self, pos):
+        return super().button_at(pos) or next((k for k, r in self.hits() if r.contains(pos)), None)
+
+    # changing it
+    def set_count(self, n):
+        key, lo, hi = self.span()
+        n = max(lo, min(hi, int(n)))
+        if n != self.opts[key]:
+            self.opts[key] = n
+            self.new_password()
+
+    def count_at(self, x):
+        key, lo, hi = self.span()
+        t = self.track()
+        self.set_count(round(lo + (x - t.left()) / t.width() * (hi - lo)))
+
+    def toggle(self, key):
+        on = not self.opts[key]
+        if not on and key in [k for k, _, _ in PW_SETS] and sum(bool(self.opts[k]) for k, _, _ in PW_SETS) == 1:
+            QToolTip.showText(QCursor.pos(), "It needs at least one kind of character.", self)
+            return
+        self.opts[key] = on
+        self.new_password()
+
+    def pick(self, key):
+        if key == "new":
+            self.new_password()
+        elif key.startswith("kind:"):
+            if self.opts["kind"] != key[5:]:
+                self.opts["kind"] = key[5:]
+                self.new_password()
+        elif key.startswith("opt:"):
+            self.toggle(key[4:])
+        elif key.startswith(("sep:", "case:")):
+            kind, val = key.split(":", 1)
+            self.opts[kind] = val
+            self.new_password()
+
+    def mousePressEvent(self, e):
+        key = self.button_at(e.position())
+        if key == "track":
+            self.dragging = True
+            self.count_at(e.position().x())
+        elif key and key not in ("yes", "no"):
+            self.pick(key)
+        else:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.dragging:
+            self.count_at(e.position().x())
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        key = self.button_at(e.position())
+        if key and key not in ("yes", "no", "track"):
+            self.pick(key)                           # two quick clicks: each one counts (two choices, or two new ones)
+
+    def mouseReleaseEvent(self, e):
+        self.dragging = False
+
+    def wheelEvent(self, e):
+        d = e.angleDelta().y()
+        if d:
+            self.set_count(self.opts[self.span()[0]] + (1 if d > 0 else -1))
+
+    def keyPressEvent(self, e):
+        k, n = e.key(), self.opts[self.span()[0]]
+        if k in (Qt.Key.Key_Left, Qt.Key.Key_Down, Qt.Key.Key_Minus):
+            self.set_count(n - 1)
+        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.set_count(n + 1)
+        elif k in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+            self.set_count(n + (8 if k == Qt.Key.Key_PageUp else -8))
+        else:
+            super().keyPressEvent(e)
+
+    def lay_out(self, font, width):
+        """The password in lines: a passphrase breaks between its words, a password anywhere."""
+        layout = QTextLayout(self.password, font)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere if self.phrase()
+                        else QTextOption.WrapMode.WrapAnywhere)
+        layout.setTextOption(opt)
+        layout.beginLayout()
+        y = 0.0
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+        layout.endLayout()
+        return layout
+
+    @staticmethod
+    def strength(bits):
+        return "weak" if bits < 50 else "fair" if bits < 70 else "strong" if bits < 100 else "very strong"
+
+    def paint_extra(self, p, r):
+        T, f = self.app.T, self.app.fonts
+        LEFT_MID = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        RIGHT_MID = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # password or passphrase
+        p.setFont(f.hand)
+        for kind, tr in self.tab_rects():
+            on, hot = self.opts["kind"] == kind, self.hover == "kind:" + kind
+            p.setPen(T.ink if on else (qc(T.ink, 190) if hot else T.pencil))
+            p.drawText(tr, LEFT_MID, kind)
+            if on:
+                p.setPen(QPen(T.red, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(tr.left(), tr.bottom() - 1), QPointF(tr.right(), tr.bottom() - 1))
+        # the password itself, in letters that can't be mistaken for each other
+        pr = self.pw_rect()
+        p.setPen(QPen(qc(T.ink, 70), 1))
+        p.setBrush(qc(QColor(T.paper_light), 200))
+        p.drawRoundedRect(pr, 6, 6)
+        inner = pr.adjusted(12, 9, -12, -8)
+        mono = QFont(self.mono)
+        layout = self.lay_out(mono, inner.width())
+        while mono.pointSizeF() > 6.5 and layout.boundingRect().height() > inner.height():
+            mono.setPointSizeF(mono.pointSizeF() - .5)         # a long one: smaller letters, so it all shows
+            layout = self.lay_out(mono, inner.width())
+        p.setPen(T.ink)
+        layout.draw(p, inner.topLeft())
+        nr = self.new_rect()
+        p.setFont(f.hand_small)
+        bits = secret_bits(self.opts)
+        p.setPen(T.pencil)
+        p.drawText(QRectF(pr.left(), nr.top(), nr.left() - pr.left() - 10, nr.height()), LEFT_MID,
+                   f"{self.strength(bits)}: about {round(bits)} bits")
+        p.setPen(shade(T.red, .75) if self.hover == "new" else T.red)
+        p.drawText(nr, RIGHT_MID, "make another")
+        # how long: a slider, and the number
+        x, _, w = self.area()
+        y = self.len_top()
+        key, lo, hi = self.span()
+        p.setPen(T.pencil)
+        p.drawText(QRectF(x, y, 70, self.LEN_H), LEFT_MID, key)
+        t = self.track()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qc(T.ink, 45))
+        p.drawRoundedRect(t, 1, 1)
+        kx = self.knob_x()
+        p.setBrush(T.red)
+        p.drawRoundedRect(QRectF(t.left(), t.top(), kx - t.left(), t.height()), 1, 1)
+        hot = self.dragging or self.hover == "track"
+        p.setBrush(shade(T.red, .8) if hot else T.red)
+        p.setPen(QPen(QColor(T.paper_light), 1.5))
+        p.drawEllipse(QPointF(kx, t.center().y()), 8 if hot else 7, 8 if hot else 7)
+        p.setFont(f.hand)
+        p.setPen(T.ink)
+        p.drawText(QRectF(t.right() + 12, y, x + w - t.right() - 12, self.LEN_H), RIGHT_MID, str(self.opts[key]))
+        # the choices
+        p.setFont(f.hand_small)
+        if self.phrase():
+            p.setPen(T.pencil)
+            p.drawText(QRectF(x, y + self.LEN_H, 200, self.OPT_H), LEFT_MID, "case")
+            p.drawText(QRectF(x, y + self.LEN_H + self.OPT_H, 200, self.OPT_H), LEFT_MID, "between words")
+        for key, label, rr in self.opt_rects():
+            hot = self.hover == key
+            if key.startswith(("sep:", "case:")):
+                kind, val = key.split(":", 1)
+                on = self.opts[kind] == val
+                p.setPen(QPen(T.red if on else qc(T.ink, 150 if hot else 90), 1.3 if on else 1))
+                p.setBrush(qc(T.red, 30) if on else (qc(T.ink, 18) if hot else Qt.BrushStyle.NoBrush))
+                p.drawRoundedRect(rr, 5, 5)
+                p.setPen(T.ink if on else T.pencil)
+                p.drawText(rr, CENTER, label)
+                continue
+            on = self.opts[key[4:]]
+            b = QRectF(rr.left(), rr.center().y() - 8, 16, 16)
+            p.setPen(QPen(qc(T.ink, 170 if hot else 120), 1.3))
+            p.setBrush(qc(T.ink, 18) if hot else Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(b, 3, 3)
+            if on:
+                tick = QPainterPath(QPointF(b.left() + 3.5, b.center().y()))
+                tick.lineTo(b.left() + 7, b.bottom() - 3.5)
+                tick.lineTo(b.right() - 2.5, b.top() + 3)
+                p.setPen(QPen(T.red, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPath(tick)
+            p.setPen(T.ink if on else T.pencil)
+            p.drawText(QRectF(b.right() + 9, rr.top(), rr.width() - 26, rr.height()), LEFT_MID, label)
+
+
 class ChoiceBox(ConfirmBox):
     """A question with a few answers: a button for each (wrapping onto more rows if need be), and Close."""
     ROW = 46
@@ -8323,7 +8721,7 @@ class App:
         self.book.left.update()
 
     def add_login(self):
-        e = {"id": new_id(), "site": "", "user": "", "password": make_password(), "url": "", "notes": "",
+        e = {"id": new_id(), "site": "", "user": "", "password": make_secret(self.password_choices()), "url": "", "notes": "",
              "changed": dt.date.today().isoformat()}
         self.vault["entries"].append(e)
         self.book.vault_sel, self.book.vault_search, self.book.vault_show = e["id"], "", False
@@ -8402,9 +8800,27 @@ class App:
                                             "the website too, or you won't be able to sign in.",
                                             yes="Replace", no="Cancel"):
             return
-        ed.setText(make_password())
+        ed.setText(make_secret(self.password_choices()))
         if not self.book.vault_show:
             self.toggle_show_password()
+
+    def password_choices(self):
+        return password_options(self.settings.get("password_maker"))
+
+    def keep_password_choices(self, opts):
+        opts = password_options(opts)
+        if opts != self.password_choices():
+            self.settings["password_maker"] = opts
+            self.schedule_save()
+        return opts
+
+    def copy_strong_password(self):
+        """The password maker: a strong password, its length and kinds of character as you like, to copy."""
+        box = PasswordMakerBox(self, self.book)
+        ok = box.exec() == QDialog.DialogCode.Accepted
+        self.keep_password_choices(box.opts)
+        if ok:
+            self.copy_secret(box.password, "Password")
 
     def copy_secret(self, text, what, tip=True):
         if not text:
@@ -8713,7 +9129,7 @@ class App:
 
     def autofill_settings(self):
         return {"ask": bool(self.settings.get("autofill_ask")), "locked": self.vault is None,
-                "has_logins": bool(self.store.vault)}
+                "has_logins": bool(self.store.vault), "maker": self.password_choices()}
 
     def autofill_set_ask(self, on):
         """Ask for the journal's password before every fill. Turning it off needs the password."""
@@ -8849,6 +9265,13 @@ class App:
 
     def autofill_reply(self, req):
         kind, url = req.get("type"), str(req.get("url") or "")
+        if kind == "generate":               # the extension's password maker: a new one (not kept anywhere)
+            opts = self.keep_password_choices(req.get("options"))
+            return {"password": make_secret(opts), "options": opts, "bits": round(secret_bits(opts))}
+        if kind == "copy-new":               # ...and copying it, like any password: gone from the clipboard in 30 s
+            pw = str(req.get("password") or "")[:400]
+            self.copy_secret(pw, "Password", tip=False)
+            return {"copied": bool(pw)}
         if kind == "settings":
             return self.autofill_settings()
         if kind == "set-ask":
@@ -8931,7 +9354,8 @@ class App:
     def autofill_saving(self, kind, url, host, user, password, names=()):
         """A sign-in the browser just sent: is it new? Save it (or its new password), or never ask for this site."""
         site = Autofill.base(host)
-        name = Autofill.page_name(host, names) or Autofill.site_name(host)
+        name = Autofill.page_name(host, names) or Autofill.site_name(host).replace("-", " ")
+        name = name.lower()                     # (named like the rest: "google", "open university")
         never = self.settings.setdefault("autofill_never", [])
         if kind == "never":
             if Autofill.tag(site) not in never:

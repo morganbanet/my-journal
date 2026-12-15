@@ -7,6 +7,7 @@ let theme = null;
 let logins = [];
 let askEachFill = false;
 let search = "";
+let maker = null;                              // the password maker's choices, kept by My Journal
 
 const send = (msg) => new Promise((resolve) => {
   chrome.runtime.sendMessage(msg, (r) => {
@@ -149,8 +150,125 @@ function locked(error = "") {
   });
   const lockRow = el("div", "lockrow");
   lockRow.append(padlock(), el("div", "text", "Your logins are locked. Type your journal's password to see them."));
-  page("Your logins", lockRow, form);
+  page("Your logins", lockRow, form, makerLink());
   field.focus();
+}
+
+const KINDS = [["upper", "A–Z"], ["lower", "a–z"], ["digits", "0–9"], ["symbols", "symbols  # % & ?"],
+               ["extended", "extended ASCII  é ß ¿"]];
+const CASES = [["lower", "lower"], ["title", "Title"], ["upper", "UPPER"], ["mixed", "mIxEd"]];
+const SEPS = [["-", "-"], [" ", "space"], [".", "."], ["_", "_"], ["", "none"]];
+const DEFAULTS = { kind: "password", length: 20, upper: true, lower: true, digits: true, symbols: true, extended: false,
+                   words: 6, sep: "-", case: "lower", number: false };
+
+function makerLink() {
+  return button("link makerlink", "make a strong password", () => showMaker());
+}
+
+function strength(bits) {
+  return bits < 50 ? "weak" : bits < 70 ? "fair" : bits < 100 ? "strong" : "very strong";
+}
+
+// The password maker: a strong password or passphrase to paste anywhere. My Journal makes it (and keeps the
+// choices, shared with its own maker); the copy goes through it too, so it's gone from the clipboard in 30 s.
+function showMaker() {
+  const opts = Object.assign({}, DEFAULTS, maker || {});
+  const out = el("div", "pw", "…");
+  status = el("div", "status");
+  const info = el("div", "info");
+  const strong = el("span", "small", "");
+  info.append(strong, button("link another", "make another", () => make()));
+  const tabs = el("div", "tabs");
+  const tab = {};
+  for (const kind of ["password", "passphrase"]) {
+    tab[kind] = button("tab", kind, () => { if (opts.kind !== kind) { opts.kind = kind; build(); make(); } });
+    tabs.append(tab[kind]);
+  }
+  const range = el("input");
+  range.type = "range";
+  const num = el("input");
+  num.type = "number";
+  const lbl = el("span", "lbl");
+  const lenRow = el("div", "lenrow");
+  lenRow.append(lbl, range, num);
+  const choices = el("div");
+  const span = () => opts.kind === "passphrase" ? ["words", 1, 40] : ["length", 1, 128];
+
+  function chips(kind, list, title) {
+    const row = el("div", "chiprow");
+    row.append(el("span", "lbl", title));
+    for (const [val, label] of list) {
+      const c = button(`chip${opts[kind] === val ? " on" : ""}`, label, () => { opts[kind] = val; build(); make(); });
+      row.append(c);
+    }
+    return row;
+  }
+  function check(key, label, wide) {
+    const l = el("label", wide ? "wide" : "");
+    const c = el("input");
+    c.type = "checkbox";
+    c.checked = !!opts[key];
+    c.addEventListener("change", () => {
+      if (!c.checked && KINDS.some(([k]) => k === key) && KINDS.filter(([k]) => opts[k]).length === 1) {
+        c.checked = true;
+        return say("It needs at least one kind of character.");
+      }
+      opts[key] = c.checked;
+      make();
+    });
+    l.append(c, el("span", null, label));
+    return l;
+  }
+  function build() {                             // the choices for a password, or for a passphrase
+    const [key, lo, hi] = span();
+    lbl.textContent = key;
+    range.min = num.min = lo;
+    range.max = num.max = hi;
+    range.value = num.value = opts[key];
+    for (const kind of ["password", "passphrase"]) tab[kind].classList.toggle("on", opts.kind === kind);
+    if (opts.kind === "passphrase") {
+      const kinds = el("div", "kinds");
+      kinds.append(check("number", "add a number to one word", true));
+      choices.replaceChildren(chips("case", CASES, "case"), chips("sep", SEPS, "between"), kinds);
+    } else {
+      const kinds = el("div", "kinds");
+      for (const [k, label] of KINDS) kinds.append(check(k, label, k === "extended"));
+      choices.replaceChildren(kinds);
+    }
+  }
+  let current = "";
+  let asked = 0;
+  async function make() {
+    const n = ++asked;
+    const r = await send({ type: "generate", options: opts });
+    if (n !== asked) return;                     // a newer one's on its way
+    if (r.error) return say("My Journal isn't running. Open it, then try again.");
+    current = r.password || "";
+    out.textContent = current;
+    out.classList.toggle("long", current.length > 120);
+    if (r.options) Object.assign(opts, r.options);
+    maker = Object.assign({}, opts);
+    if (r.bits != null) strong.textContent = `${strength(r.bits)}: about ${r.bits} bits`;
+    const [key] = span();
+    range.value = num.value = opts[key];
+    say("");
+  }
+  range.addEventListener("input", () => { opts[span()[0]] = +range.value; num.value = range.value; make(); });
+  num.addEventListener("change", () => {
+    const [key, lo, hi] = span();
+    opts[key] = Math.max(lo, Math.min(hi, Math.round(+num.value) || lo));
+    make();
+  });
+  const copy = button("btn main", "Copy", async () => {
+    if (!current) return;
+    const r = await send({ type: "copy-new", password: current });
+    say(r.copied ? "Copied. It's cleared from the clipboard after 30 seconds." : "That didn't copy. Try again.");
+  });
+  const row = el("div", "row");
+  row.append(button("link back", "back", () => start()), copy);
+  page("A strong password", tabs, out, info, lenRow, choices, row, status);
+  build();
+  make();
 }
 
 function render(r) {
@@ -167,7 +285,7 @@ function render(r) {
   logins = r.logins || [];
   if (!logins.length && r.has_logins !== true) {
     return page("Your logins", el("div", "text",
-      "No logins yet. Sign in to a site, and My Journal offers to keep the login."), settingSwitch());
+      "No logins yet. Sign in to a site, and My Journal offers to keep the login."), makerLink(), settingSwitch());
   }
   const box = el("input", "search");
   box.placeholder = `search ${logins.length} login${logins.length === 1 ? "" : "s"}…`;
@@ -187,17 +305,23 @@ function render(r) {
   });
   lock.title = "Lock: type your journal's password to see your logins again";
   lock.append(padlock(true), el("span", null, "lock"));
-  page("Your logins", lock, box, list, status, settingSwitch(),
+  page("Your logins", lock, box, list, status, makerLink(), settingSwitch(),
        el("div", "small note", "Unlocked until you close the browser, or lock it."));
   box.focus();
+}
+
+async function start() {
+  search = "";
+  page("Your logins", el("div", "small", "Asking My Journal…"));
+  const r = await send({ type: "settings" });   // is My Journal there? (says nothing about your logins)
+  if (r.error) return render(r);
+  if (r.maker) maker = r.maker;
+  if (!r.has_logins) return render({ logins: [], ask: r.ask });
+  render(await send({ type: "list" }));          // still unlocked from earlier in this browser session?
 }
 
 (async () => {
   theme = (await (globalThis.browser || chrome).storage.local.get("theme")).theme || null;   // (Firefox: `browser`)
   dress();
-  page("Your logins", el("div", "small", "Asking My Journal…"));
-  const r = await send({ type: "settings" });   // is My Journal there? (says nothing about your logins)
-  if (r.error) return render(r);
-  if (!r.has_logins) return render({ logins: [], ask: r.ask });
-  render(await send({ type: "list" }));          // still unlocked from earlier in this browser session?
+  start();
 })();

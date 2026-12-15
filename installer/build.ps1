@@ -19,10 +19,11 @@ if ($LASTEXITCODE) { throw "Drawing the icon failed" }
 #    (the typing and page sounds too, if there's a sounds folder: the app is silent without one)
 $sounds = @()
 if (Test-Path (Join-Path $root "sounds")) { $sounds = @("--add-data", "$(Join-Path $root 'sounds');sounds") }
+$words = @("--add-data", "$(Join-Path $root 'words');words")
 python -m PyInstaller (Join-Path $root "journal.pyw") `
     --name "my-journal" --windowed --noconfirm --clean `
     --icon (Join-Path $build "icon.ico") `
-    $sounds `
+    $sounds $words `
     --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work") --specpath $build `
     --exclude-module tkinter --exclude-module unittest
 if ($LASTEXITCODE) { throw "PyInstaller failed" }

@@ -19,7 +19,7 @@ python3 "$here/make_art.py" "$build/art" --png -platform offscreen
 # 2. the app, with Python packed in (and the sounds and fonts), then the autofill helper beside it
 python3 -m PyInstaller "$root/journal.pyw" \
     --name my-journal --windowed --noconfirm --clean \
-    --add-data "$root/sounds:sounds" --add-data "$root/fonts:fonts" \
+    --add-data "$root/sounds:sounds" --add-data "$root/fonts:fonts" --add-data "$root/words:words" \
     --distpath "$build/dist" --workpath "$build/work" --specpath "$build" \
     --exclude-module tkinter --exclude-module unittest
 python3 -m PyInstaller "$root/autofill_host.py" \

@@ -165,6 +165,10 @@ async function handleMenu(msg) {
       if (pass) await askApp({ type: "menu-lock", pass });
       return { locked: true };
     }
+    case "generate":                           // the password maker (works locked: it shows nothing of yours)
+      return askApp({ type: "generate", options: msg.options || {} });
+    case "copy-new":
+      return askApp({ type: "copy-new", password: String(msg.password || "") });
     case "copy":
       return askApp({ type: "copy", id: String(msg.id || ""), what: msg.what === "user" ? "user" : "password",
                       pass: await menuPass() });
