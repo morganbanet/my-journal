@@ -2367,6 +2367,9 @@ def todo_menu(content, t, edit, e):
                 m.addAction("Archive all crossed-off tasks", book.archive_done)
     m.addSeparator()
     m.addAction("Delete", lambda: book.delete_todo(t))
+    if t["done"] and not t.get("archived") and \
+            sum(1 for x in book.app.store.todos if x["done"] and not x.get("archived")) > 1:
+        m.addAction("Delete all crossed-off tasks", book.clear_done)      # (asks first)
     m.exec(e.globalPosition().toPoint() if hasattr(e, "globalPosition") else e.globalPos())
 
 
