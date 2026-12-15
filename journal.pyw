@@ -4217,16 +4217,20 @@ class BookWindow(QWidget):
             return
         writing = next((pg.content for pg in (self.left, self.right) if isinstance(pg.content, JournalContent)
                         and pg.content.edit.hasFocus()), None)
+        kept = False
         for page in (self.left, self.right):
             c, no = page.content, self.page_on(page.side)
             d, part = self.leaf(no) if no > 0 else (None, None)
             if not (isinstance(c, JournalContent) and c.date == d and c.part == part and c.page_no == no) \
                     and not (no <= 0 and isinstance(c, FlyleafContent)):
                 if c is writing:
-                    continue                            # never pull the page out from under the cursor
+                    kept = True                         # never pull the page out from under the cursor...
+                    continue
                 page.set_content(self.content_for(page))
         if writing is not None:
             self.follow_writing(writing.date)
+            if kept and not writing.edit.hasFocus():    # ...but once the cursor's moved off it, put it right
+                self.pages_changed()
 
     def follow_writing(self, d):
         """The cursor's on a line of a day that belongs on another page: write there, turning to it if need be."""
