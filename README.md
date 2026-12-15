@@ -87,12 +87,13 @@ On the Sticky Notes pages, click a coloured pad to stick a new note on your desk
 
 ### Passwords
 
-The **Passwords** tab keeps your logins: site, username, password, website and notes.
+The **Passwords** tab keeps your logins: site, username, password, website, group and notes.
 
 - **The first time**, choose **set up Passwords** and type your journal's password (see **Your journal's password** below). If your journal hasn't got one yet, you choose it here.
 - **They're locked twice:** with your journal's password, and inside the journal's own encryption. Even on a PC that remembers your journal's password, opening Passwords means typing it.
 - **Locking:** Passwords lock again whenever you **close the book** (to the tray) or quit. **Minimizing doesn't lock them.** Opening the tab when they're locked asks for the password.
-- **+ add a login** starts a new one with a strong password already filled in. **search** filters by site, username or website.
+- **+ add a login** starts a new one with a strong password already filled in. **search** filters by site, username, website or group.
+- **Groups:** type a group into a login's **group** line (for example *Work*, *Shopping* or *Money*). Once any login has a group, the list shows each group under its own heading, with how many logins are in it, and logins without one go under **no group** at the end. As you type a group, the groups you already have come up to pick from. Capitals and spaces don't matter: *Work* and *work* are the same group. Click a heading to fold its logins away, or click it again to open them. Searching opens every group, and folded groups open again when Passwords locks. Clear a login's group line to take it out of its group.
 - **show** / **hide** reveals the password, **copy** puts it (or the username) on the clipboard for 30 seconds and then clears it, and keeps it out of Windows' clipboard history (Win+V) and cloud clipboard. **make a strong one** replaces it with a new random 20-character password, after asking.
 - Logins are part of your journal, so they're in **backups** and in the **folder you choose**, still locked with your journal's password. Logins set up with a separate Passwords password in an earlier version ask for that once, then switch to your journal's password.
 
@@ -133,9 +134,9 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 - **Title page**: show or hide the "My Journal" page at the front. When it's hidden, page 1 sits on the left.
 - **Flip the book**: read it back to front. Today is page 1, and pages turn the other way: click the curled corner on the left page to go back to earlier days, and the corner on the right page to come forward again.
 - **Typing sounds**: keyboard sounds as you type in the journal, the to-do list and sticky notes. The app plays `.wav` files from a `sounds` folder next to `journal.pyw`: `key*.wav`, `space*.wav` and `enter*.wav` for typing, `page*.wav` for a page turn and `pop*.wav` for a sticky note. Each kind can have several files, picked at random, so you can swap in your own. Without the folder the app is silent.
-- **Page turn sound**: the sound of a real page turning, whenever a page turns.
+- **Page turn sound**: the sound of a real page turning, whenever a page turns. Turning it off doesn't silence the sticky-note sound: that one plays at the typing volume instead.
 - **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.
-- **Sound volume**: drag the slider to set how loud the typing and page sounds are. You hear a key as you slide it.
+- **Volume**: the typing sounds and the page turn sound each have their own slider, next to their switch. You hear a key or a page as you slide it. A sound's slider fades while that sound is off, and you can still set it then. The sticky-note sound follows the page turn's volume.
 
 The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Its **Backups** section has **export a backup** and **import a backup** (see below).
 

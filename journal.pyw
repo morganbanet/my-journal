@@ -9,6 +9,7 @@ Run it by double-clicking this file, or from a terminal:  python journal.pyw
 Everything is saved automatically to data/journal.json next to this file.
 """
 import datetime as dt
+import itertools
 import json
 import math
 import os
@@ -29,7 +30,7 @@ from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMet
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence,
                            QGuiApplication, QPalette, QIcon, QCursor)
-from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QPlainTextEdit, QMenu, QToolTip,
+from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
                                QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog)
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -263,6 +264,32 @@ class Autostart:
 DEFAULT_SETTINGS = {"theme": "classic", "rules": True, "margin": True, "title_page": True, "newest_first": False,
                     "typing_sounds": True, "page_sound": True, "volume": 0.6, "autostart": True, "ask_password": False,
                     "ask_on_open": False}
+
+def group_key(e):
+    """A login's group, as compared: "Work" and "work " are the same group. "" for none."""
+    return (e.get("group") or "").strip().casefold()
+
+
+def group_names(entries):
+    """{group key: how it's written}: the most common spelling, a capital letter winning a tie."""
+    spellings = {}
+    for e in entries:
+        if group_key(e):
+            name = e["group"].strip()
+            spellings.setdefault(group_key(e), {}).setdefault(name, 0)
+            spellings[group_key(e)][name] += 1
+    return {k: max(v, key=lambda n: (v[n], n[:1].isupper(), n)) for k, v in spellings.items()}
+
+
+VOLUMES = {"typing_sounds": "typing_volume", "page_sound": "page_volume"}     # each sound's switch -> its own volume
+
+
+def volume_of(settings, key):
+    """How loud a sound is, 0-1: "typing_volume" or "page_volume" (journals from before they were separate
+    had one "volume" for both)."""
+    v = settings.get(key)
+    return settings.get("volume", .6) if v is None else v
+
 
 AA = (QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
       | QPainter.RenderHint.SmoothPixmapTransform)
@@ -1055,12 +1082,42 @@ class LinedTextEdit(QTextEdit):
         doc.rootFrame().setFrameFormat(ff)
         cur = QTextCursor(doc)
         cur.select(QTextCursor.SelectionType.Document)
-        bf = QTextBlockFormat()
-        bf.setLineHeight(float(page.L), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
-        cur.mergeBlockFormat(bf)
+        self.line_fmt = QTextBlockFormat()          # every line exactly one ruled line tall
+        self.line_fmt.setLineHeight(float(page.L), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        cur.mergeBlockFormat(self.line_fmt)
         doc.clearUndoRedoStacks()
         self.blockSignals(False)
         self.textChanged.connect(lambda: on_change(self.toPlainText()))
+        doc.contentsChange.connect(lambda *_: QTimer.singleShot(0, self.keep_on_lines))
+
+    def keyPressEvent(self, e):
+        # Enter makes the new line here: Qt's own Enter, on an empty line, only clears that line's format
+        # (so the first Enter on a fresh page did nothing, and the lines after it drifted off the rules)
+        if (e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not (e.modifiers() & ~Qt.KeyboardModifier.KeypadModifier)):
+            cur = self.textCursor()
+            cur.beginEditBlock()
+            cur.removeSelectedText()
+            cur.insertBlock(self.line_fmt)
+            cur.endEditBlock()
+            self.setTextCursor(cur)
+            self.ensureCursorVisible()
+            return
+        super().keyPressEvent(e)
+
+    def keep_on_lines(self):
+        """A safety net: any line that's lost the ruled height (pasted, undone…) gets it back."""
+        doc = self.document()
+        b = doc.begin()
+        while b.isValid():
+            if b.blockFormat().lineHeightType() != QTextBlockFormat.LineHeightTypes.FixedHeight.value:
+                cur = QTextCursor(doc)
+                cur.joinPreviousEditBlock()               # part of what just happened, for undo
+                cur.select(QTextCursor.SelectionType.Document)
+                cur.mergeBlockFormat(self.line_fmt)
+                cur.endEditBlock()
+                return
+            b = b.next()
 
     def paintEvent(self, e):
         pg = self.page
@@ -1866,15 +1923,27 @@ class PasswordListContent(Content):
         self.page.update()
 
     def rebuild(self):
+        """self.rows: ("group", key, name, count) headings, each followed by its logins ("login", entry).
+        No headings at all until some login has a group; logins without one come last, under "no group"."""
         pg, app = self.page, self.app
-        if app.vault is None:
-            self.entries = []
-        else:
+        self.entries, self.rows = [], []
+        if app.vault is not None:
             q = self.book.vault_search.strip().lower()
             self.entries = sorted((e for e in app.vault["entries"]
-                                   if not q or any(q in (e.get(k) or "").lower() for k in ("site", "user", "url"))),
-                                  key=lambda e: ((e.get("site") or "").strip().lower() or "\uffff", e["id"]))
-        self.max_scroll = max(0.0, pg.rule_y(self.LIST_K + len(self.entries) + 1) - (pg.h - 30)) if app.vault else 0.0
+                                   if not q or any(q in (e.get(k) or "").lower() for k in ("site", "user", "url", "group"))),
+                                  key=lambda e: (group_key(e) or "\uffff", (e.get("site") or "").strip().lower() or "\uffff", e["id"]))
+            if not any(group_key(e) for e in app.vault["entries"]):
+                self.rows = [("login", e) for e in self.entries]
+            else:
+                closed = self.book.vault_closed
+                names = group_names(app.vault["entries"])
+                for key, members in itertools.groupby(self.entries, group_key):
+                    members = list(members)
+                    name = names[key] if key else "no group"
+                    self.rows.append(("group", key, name, len(members)))
+                    if q or key not in closed:          # a search opens every group
+                        self.rows += [("login", e) for e in members]
+        self.max_scroll = max(0.0, pg.rule_y(self.LIST_K + len(self.rows) + 1) - (pg.h - 30)) if app.vault else 0.0
         self.scroll = min(self.scroll, self.max_scroll)
         self.place()
 
@@ -1902,10 +1971,22 @@ class PasswordListContent(Content):
             return [(QRectF(x, pg.baseline(k) - fm.ascent(), w, fm.height()), ("lock", None), action)]
         out = [(QRectF(pg.x0, pg.row_top(1) - self.scroll, fm.horizontalAdvance("+ add a login"), pg.L),
                 ("add", None), app.add_login)]
-        for i, e in enumerate(self.entries):
-            out.append((QRectF(pg.x0 - 6, pg.row_top(self.LIST_K + i) - self.scroll + 2, pg.x1 - pg.x0 + 12, pg.L),
-                        ("login", e["id"]), lambda e=e: app.select_login(e)))
+        for i, row in enumerate(self.rows):
+            r = QRectF(pg.x0 - 6, pg.row_top(self.LIST_K + i) - self.scroll + 2, pg.x1 - pg.x0 + 12, pg.L)
+            if row[0] == "group":
+                out.append((r, ("group", row[1]), lambda key=row[1]: self.fold(key)))
+            else:
+                out.append((r, ("login", row[1]["id"]), lambda e=row[1]: app.select_login(e)))
         return out
+
+    def fold(self, key):
+        """Close a group's logins away under its heading, or open them again."""
+        if self.book.vault_search.strip():
+            return                                   # searching shows every match
+        closed = self.book.vault_closed
+        closed.symmetric_difference_update({key})
+        self.rebuild()
+        self.page.update()
 
     def paint(self, p):
         pg, T, f, app = self.page, self.T, self.f, self.app
@@ -1959,19 +2040,46 @@ class PasswordListContent(Content):
             p.setPen(T.pencil)
             p.drawText(QPointF(pg.x0, pg.baseline(self.LIST_K) - self.scroll),
                        "no matches" if self.book.vault_search.strip() else "nothing saved yet")
-        for i, e in enumerate(self.entries):
+        grouped = any(row[0] == "group" for row in self.rows)
+        indent = 18 if grouped else 0
+        searching = bool(self.book.vault_search.strip())
+        for i, row in enumerate(self.rows):
             k = self.LIST_K + i
             y = pg.baseline(k) - self.scroll
+            if row[0] == "group":
+                _, key, name, count = row
+                hot = self.hover == ("group", key)
+                is_open = searching or key not in self.book.vault_closed
+                cx, cy = pg.x0 + 5, y - 7                # a little arrow: down when open, right when folded
+                tri = QPainterPath()
+                if is_open:
+                    tri.moveTo(cx - 5, cy - 3); tri.lineTo(cx + 5, cy - 3); tri.lineTo(cx, cy + 3.5)
+                else:
+                    tri.moveTo(cx - 3, cy - 5); tri.lineTo(cx - 3, cy + 5); tri.lineTo(cx + 3.5, cy)
+                tri.closeSubpath()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(shade(T.red, .75) if hot else T.red if key else T.pencil)
+                p.drawPath(tri)
+                p.setFont(f.hand)
+                p.setPen(T.ink if key else T.pencil)
+                label = fm.elidedText(name, Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - 70)
+                p.drawText(QPointF(pg.x0 + indent, y), label)
+                p.setFont(f.hand_small)
+                p.setPen(T.pencil)
+                p.drawText(QPointF(pg.x0 + indent + fm.horizontalAdvance(label) + 10, y), str(count))
+                continue
+            e = row[1]
             if e["id"] == sel or self.hover == ("login", e["id"]):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(qc(T.select, 150 if e["id"] == sel else 70))
-                p.drawRoundedRect(QRectF(pg.x0 - 6, pg.row_top(k) - self.scroll + 4, pg.x1 - pg.x0 + 12, pg.L - 2), 4, 4)
+                p.drawRoundedRect(QRectF(pg.x0 - 6 + indent, pg.row_top(k) - self.scroll + 4,
+                                         pg.x1 - pg.x0 + 12 - indent, pg.L - 2), 4, 4)
             user = sfm.elidedText(e.get("user") or "", Qt.TextElideMode.ElideRight, (pg.x1 - pg.x0) * .42)
             uw = sfm.horizontalAdvance(user)
             p.setFont(f.hand)
             p.setPen(T.ink if (e.get("site") or "").strip() else T.faint)
-            p.drawText(QPointF(pg.x0, y), fm.elidedText((e.get("site") or "").strip() or "untitled",
-                                                        Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - uw - 16))
+            p.drawText(QPointF(pg.x0 + indent, y), fm.elidedText((e.get("site") or "").strip() or "untitled",
+                                                                 Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - uw - 16 - indent))
             p.setFont(f.hand_small)
             p.setPen(T.pencil)
             p.drawText(QPointF(pg.x1 - uw, y), user)
@@ -1980,8 +2088,8 @@ class PasswordListContent(Content):
 class PasswordDetailContent(Content):
     """The right page of Passwords: the chosen login, ready to edit."""
     FIELDS = (("site", "site", "e.g. Gmail"), ("user", "username", "name or email"),
-              ("password", "password", ""), ("url", "website", "https://…"))
-    ROWS = {"site": 0, "user": 1, "password": 2, "url": 4}
+              ("password", "password", ""), ("url", "website", "https://…"), ("group", "group", "e.g. Work, Shopping"))
+    ROWS = {"site": 0, "user": 1, "password": 2, "url": 4, "group": 5}
     LABEL_W = 92
     NOTES_K = 7
 
@@ -2000,6 +2108,8 @@ class PasswordDetailContent(Content):
             ed = PaperLineEdit(pg, app, self.login.get(key, ""), hint, font=font)
             if key == "password" and not self.book.vault_show:
                 ed.setEchoMode(QLineEdit.EchoMode.Password)
+            if key == "group":
+                self.offer_groups(ed)
             ed.textChanged.connect(lambda text, key=key: self.changed(key, text))
             x = pg.x0 + self.LABEL_W
             w = pg.x1 - x - (fm.horizontalAdvance("copy") + 14 if key == "user" else 0)
@@ -2013,11 +2123,35 @@ class PasswordDetailContent(Content):
         self.widgets.append(notes)
         self.edits["notes"] = notes
 
+    def offer_groups(self, ed):
+        """Typing in "group" offers the groups you already have, in a list drawn like the page."""
+        names = group_names(e for e in self.app.vault["entries"] if e is not self.login)
+        if not names:
+            return
+        comp = QCompleter(sorted(names.values(), key=str.lower), ed)
+        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchFlag.MatchContains)
+        T, pop = self.T, comp.popup()
+        pop.setFont(self.f.hand)
+        pop.setStyleSheet(
+            f"QListView {{ background: {T.paper_light.name()}; color: {T.ink.name()}; border: 1px solid {qc(T.ink, 90).name(QColor.NameFormat.HexArgb)};"
+            f" border-radius: 4px; padding: 3px; outline: none; }}"
+            f" QListView::item {{ padding: 2px 6px; }}"
+            f" QListView::item:selected {{ background: {T.select.name()}; color: {T.ink.name()}; }}")
+        ed.setCompleter(comp)
+
     def changed(self, key, text):
-        self.login[key] = text
+        if key == "group":
+            text = text.strip()
+            if not text:
+                self.login.pop("group", None)
+            elif self.login.get("group") == text:
+                return
+        if key != "group" or text:
+            self.login[key] = text
         self.login["changed"] = dt.date.today().isoformat()
         self.app.vault_save()
-        if key in ("site", "user"):
+        if key in ("site", "user", "group"):
             left = self.book.left.content
             if isinstance(left, PasswordListContent):
                 left.rebuild()
@@ -2121,44 +2255,47 @@ class SettingsContent(Content):
         self.anims = {}
         self.theme_k = 1
         self.toggle_k = self.theme_k + len(THEMES) + 1
-        self.vol_k = self.toggle_k + len(self.TOGGLES) * 2
-        self.dragging = False
+        self.dragging = None                     # the volume being dragged: "typing_volume" or "page_volume"
         self.last_preview = 0.0
 
-    def track(self):
+    def track(self, vol):
+        """A sound's volume slider, on its own row between the name and the switch."""
+        switch = next(k for k, v in VOLUMES.items() if v == vol)
+        i = next(i for i, (k, _, _) in enumerate(self.TOGGLES) if k == switch)
         pg = self.page
-        return QRectF(pg.x1 - 160, pg.baseline(self.vol_k) - 9, 150, 4)
+        return QRectF(pg.x1 - 196, pg.baseline(self.toggle_k + i * 2) - 9, 128, 4)
 
-    def set_volume(self, x):
-        r = self.track()
+    def set_volume(self, vol, x):
+        r = self.track(vol)
         v = round(max(0.0, min(1.0, (x - r.left()) / r.width())), 2)
-        if v != self.app.settings.get("volume"):
-            self.app.settings["volume"] = v
+        if v != volume_of(self.app.settings, vol):
+            self.app.settings[vol] = v
             self.app.schedule_save()
             self.page.update()
             now = time.monotonic()
-            if now - self.last_preview > .09:              # let you hear it as you slide
+            gap = .09 if vol == "typing_volume" else .45      # let you hear it as you slide
+            if now - self.last_preview > gap:
                 self.last_preview = now
-                self.app.sounds.play("key", preview=True)
+                self.app.sounds.play("key" if vol == "typing_volume" else "page", preview=True)
 
     def press(self, e):
-        r = self.track().adjusted(-10, -12, 10, 12)
-        if r.contains(e.position()):
-            self.dragging = True
-            self.set_volume(e.position().x())
-            return
+        for vol in VOLUMES.values():
+            if self.track(vol).adjusted(-10, -12, 10, 12).contains(e.position()):
+                self.dragging = vol
+                self.set_volume(vol, e.position().x())
+                return
         super().press(e)
 
     def move(self, e):
         if self.dragging:
             if e.buttons() & Qt.MouseButton.LeftButton:
-                self.set_volume(e.position().x())
+                self.set_volume(self.dragging, e.position().x())
                 return
-            self.dragging = False
+            self.dragging = None
         super().move(e)
 
     def release(self, e):
-        self.dragging = False
+        self.dragging = None
 
     def toggle_rect(self, k):
         pg = self.page
@@ -2174,7 +2311,8 @@ class SettingsContent(Content):
             k = self.toggle_k + i * 2
             out.append((QRectF(pg.x0, pg.row_top(k) + 2, pg.x1 - pg.x0, pg.L * 2), ("toggle", key),
                         lambda key=key: self.flip_toggle(key)))
-        out.append((self.track().adjusted(-10, -12, 10, 12), ("volume", None), None))
+        for vol in VOLUMES.values():
+            out.append((self.track(vol).adjusted(-10, -12, 10, 12), ("volume", vol), None))
         return out
 
     def flip_toggle(self, key):
@@ -2231,26 +2369,30 @@ class SettingsContent(Content):
             p.setPen(T.pencil)
             p.drawText(QPointF(pg.x0, pg.baseline(k + 1)), desc)
             paint_switch(p, T, self.toggle_rect(k), self.knob[key])
-        # the volume slider
-        k, vol = self.vol_k, app.settings.get("volume", .6)
-        p.setFont(f.hand)
-        p.setPen(T.ink)
-        p.drawText(QPointF(pg.x0, pg.baseline(k)), "Sound volume")
+            if key in VOLUMES:
+                self.paint_volume(p, VOLUMES[key], self.knob[key])
+
+    def paint_volume(self, p, key, on):
+        """A sound's own volume slider; faded while that sound is switched off (it can still be set)."""
+        T, f = self.T, self.f
+        vol = volume_of(self.app.settings, key)
+        r = self.track(key)
+        p.save()
+        p.setOpacity(.45 + .55 * on)
         p.setFont(f.hand_small)
         p.setPen(T.pencil)
-        p.drawText(QPointF(pg.x0, pg.baseline(k + 1)), "for typing and page turns")
-        r = self.track()
         pct = f"{round(vol * 100)}%"
-        p.drawText(QPointF(r.left() - 14 - QFontMetricsF(f.hand_small).horizontalAdvance(pct), pg.baseline(k)), pct)
+        p.drawText(QPointF(r.left() - 12 - QFontMetricsF(f.hand_small).horizontalAdvance(pct), r.center().y() + 5), pct)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(mix(T.paper, T.aged, .35))
         p.drawRoundedRect(r, 2, 2)
         p.setBrush(T.tabs[1])
         p.drawRoundedRect(QRectF(r.left(), r.top(), r.width() * vol, r.height()), 2, 2)
-        hot = self.dragging or self.hover == ("volume", None)
+        hot = self.dragging == key or self.hover == ("volume", key)
         p.setPen(QPen(qc(T.ink, 170), 1.3))
         p.setBrush(mix(T.paper_light, QColor("#ffffff"), .4))
         p.drawEllipse(QPointF(r.left() + r.width() * vol, r.center().y()), 9 if hot else 8, 9 if hot else 8)
+        p.restore()
 
 
 class AboutContent(Content):
@@ -2703,6 +2845,7 @@ class BookWindow(QWidget):
         self.flipping = False
         self.new_task_draft = ""
         self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
+        self.vault_closed = set()   # ...and the groups folded away
         self.vault_sel = None
         self.vault_show = False
         self.hover = None
@@ -3301,6 +3444,7 @@ class BookWindow(QWidget):
                                      "created": dt.datetime.now().isoformat()})
         self.new_task_draft = ""
         self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
+        self.vault_closed = set()   # ...and the groups folded away
         self.vault_sel = None
         self.vault_show = False
         self.todos_changed(focus=True)
@@ -3933,7 +4077,7 @@ class Sounds(QObject):
         if not pool:
             return
         if kind == "page":
-            if not self.app.settings.get("page_sound", True):
+            if not (preview or self.app.settings.get("page_sound", True)):
                 return
         elif kind == "pop":                         # quiet only when every sound is switched off
             if not (self.app.settings.get("page_sound", True) or self.app.settings.get("typing_sounds", True)):
@@ -3948,7 +4092,14 @@ class Sounds(QObject):
         free = [fx for fx in pool if not fx.isPlaying()] or pool
         fx = random.choice(free)
         loud = {"page": .55, "pop": .7}.get(kind) or random.uniform(.6, .8)
-        fx.setVolume(self.app.settings.get("volume", .6) * loud)
+        st = self.app.settings
+        if kind == "page":
+            vol = volume_of(st, "page_volume")
+        elif kind == "pop":                          # a sticky note: as loud as the page turn, if that's on
+            vol = volume_of(st, "page_volume" if st.get("page_sound", True) else "typing_volume")
+        else:
+            vol = volume_of(st, "typing_volume")
+        fx.setVolume(vol * loud)
         fx.play()
 
     def eventFilter(self, obj, e):
