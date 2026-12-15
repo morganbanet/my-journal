@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -1681,6 +1681,8 @@ class LinedTextEdit(QTextEdit):
     def wheelEvent(self, e):
         if self.pinned is None:
             super().wheelEvent(e)
+        elif isinstance(self.parentWidget(), PageView):
+            self.parentWidget().wheelEvent(e)         # a journal page: the wheel turns the book's pages
         else:
             e.ignore()
 
@@ -4314,8 +4316,10 @@ class PageView(QWidget):
             self.content.leave()
 
     def wheelEvent(self, e):
-        if self.content:
-            self.content.wheel(e)
+        if self.content and self.content.max_scroll > 0:
+            self.content.wheel(e)                   # a long list scrolls
+        else:
+            self.book.wheel_turn(e)                 # the journal's pages turn
 
 
 # ---------------------------------------------------------------- the page-turn animation
@@ -4538,6 +4542,7 @@ class BookWindow(QWidget):
         self.right = PageView(self, "right", self.right_rect)
         self.overlay = FlipOverlay(self)
         self.shop_note = ShoppingNote(self)
+        self.wheel_sum, self.wheel_at = 0, 0.0          # the scroll wheel, turning pages
         for key, step in (("PgUp", -1), ("PgDown", 1)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
@@ -5252,6 +5257,25 @@ class BookWindow(QWidget):
         new_dst = dst.grab()
         self.app.sounds.play("page")
         self.overlay.start(src, dst, old_src, old_dst, new_dst, after)
+
+    def wheel_turn(self, e):
+        """The scroll wheel turns the journal's pages, a spread for each notch (like Page Down / Page Up).
+        Turns asked for while a page is still turning are dropped, so a long spin turns page after page
+        rather than racing ahead; a touchpad turns one once it's scrolled as far as a notch."""
+        now = time.monotonic()
+        if self.mode != "journal" or self.flipping or now - self.wheel_at > .4:
+            self.wheel_sum = 0
+        self.wheel_at = now
+        if self.mode != "journal" or self.flipping:
+            return
+        self.wheel_sum += e.angleDelta().y()
+        if abs(self.wheel_sum) >= 120:
+            step = -1 if self.wheel_sum > 0 else 1
+            self.wheel_sum = 0
+            self.flip(step)
+
+    def wheelEvent(self, e):
+        self.wheel_turn(e)                          # (over the leather round the pages too)
 
     def goto_mode(self, key):
         if self.flipping or key == self.mode:
