@@ -32,7 +32,7 @@ from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMet
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
                            QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QMouseEvent)
 from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
-                               QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog)
+                               QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog, QGraphicsView, QGraphicsScene)
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except ImportError:          # only used to keep to one copy of the app running
@@ -2327,7 +2327,7 @@ def todo_menu(content, t, edit, e):
                 m.addAction("Archive all crossed-off tasks", book.archive_done)
     m.addSeparator()
     m.addAction("Delete", lambda: book.delete_todo(t))
-    m.exec(e.globalPosition().toPoint())
+    m.exec(e.globalPosition().toPoint() if hasattr(e, "globalPosition") else e.globalPos())
 
 
 def day_text(iso):
@@ -2480,9 +2480,12 @@ class TodoContent(Content):
         """(section, index) for a task dropped at pos: the list whose part of the page it's over, and how many
         of that list's other tasks sit above it."""
         note = self.book.shop_note
-        at = note.mapFromGlobal(self.page.mapToGlobal(pos))
-        if note.isVisible() and note.rect().contains(at.toPoint()):        # over the shopping note
-            return "shop", note.index_at(at.y(), self.drag["t"] if self.drag else None)
+        at = note.from_book(QPointF(self.page.mapTo(self.book, pos.toPoint())))
+        if note.state != "gone" and note.over(at):           # over the shopping note
+            if note.state == "peek":
+                note.pull_out()                              # (just its edge showing: out it comes)
+            elif note.anim.state() != QAbstractAnimation.State.Running:
+                return "shop", note.index_at(at.y(), self.drag["t"] if self.drag else None)
         pg, y = self.page, pos.y() + self.scroll
         section = PAGE_SECTIONS[0][0]
         for key, _ in PAGE_SECTIONS:                     # the last list whose heading it's below
@@ -4114,7 +4117,7 @@ class BookWindow(QWidget):
         self.pw = (W - 2 * m - self.g) // 2
         self.ph = H - 2 * m
         self.oy = 40                                 # room for the shadow and lifted pages...
-        self.ox = ShoppingNote.PW + ShoppingNote.M - ShoppingNote.OVER + 4    # ...and the shopping note, on the left
+        self.ox = ShoppingNote.PW - ShoppingNote.TUCK + ShoppingNote.M + 12   # ...and the shopping note, on the left
         self.note_out = self.ox - 40                 # (the window's that much wider than it was before the note)
         ww = self.ox + W + self.tab_out + 30
         wh = self.oy + H + self.ribbon_out + 12
@@ -4884,7 +4887,7 @@ class BookWindow(QWidget):
         self.app.schedule_save()
         self.render_spread()
         if focus:
-            if self.todo_focus == "shop" and self.shop_note.isVisible():
+            if self.todo_focus == "shop" and self.shop_note.wanted():
                 self.shop_note.focus()
             else:
                 self.left.content.focus()
@@ -4929,6 +4932,7 @@ class BookWindow(QWidget):
         self.todo_flash = t["id"]
         self.render_spread()
         if not t["done"] and todo_section(t) == "shop":
+            self.shop_note.pull_out()
             self.shop_note.scroll_to(t)
         c = (self.right if t["done"] else self.left).content
         row = next((r for r in c.rows if r[0] is t), None)
@@ -5122,7 +5126,8 @@ class NotePaper:
         p.drawRect(r.adjusted(4.5, 4.5, -4.5, -4.5))
         p.setPen(QPen(qc(shade(c, .7), 90), .8))
         p.drawRect(r.adjusted(7.5, 7.5, -7.5, -7.5))
-        self.paint_clip(p, T, r.left() + 46, r.top() - 11)
+        if not getattr(self, "bare", False):
+            self.paint_clip(p, T, r.left() + 46, r.top() - 11)
 
     def paint_clip(self, p, T, x, y):
         clip = QPainterPath(QPointF(5, 12))
@@ -5178,7 +5183,8 @@ class NotePaper:
         p.setPen(QPen(qc(T.page_line, 160), .8))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(scrap)
-        paint_tack(p, T, r.center().x(), r.top() + 2)
+        if not getattr(self, "bare", False):
+            paint_tack(p, T, r.center().x(), r.top() + 2)
 
     def paint_cafe(self, p, T, c):
         r = self.paper()
@@ -5196,8 +5202,9 @@ class NotePaper:
         p.drawRoundedRect(r.adjusted(6, 6, -6, -6), 3, 3)
         seed = sum(map(ord, self.paper_seed()))
         tape = T.tabs[seed % 3]
-        paint_washi_strip(p, r.left() + 10, r.top() + 2, 54, 17, -38, tape, seed % 2 == 0, seed)
-        paint_washi_strip(p, r.right() - 10, r.top() + 2, 54, 17, 38, tape, seed % 2 == 0, seed + 1)
+        if not getattr(self, "bare", False):
+            paint_washi_strip(p, r.left() + 10, r.top() + 2, 54, 17, -38, tape, seed % 2 == 0, seed)
+            paint_washi_strip(p, r.right() - 10, r.top() + 2, 54, 17, 38, tape, seed % 2 == 0, seed + 1)
 
 
 
@@ -5376,17 +5383,65 @@ class StickyNote(NotePaper, QWidget):
         self.app.note_changed()
 
 
+class NoteStage(QGraphicsView):
+    """The strip left of the book where the shopping note's tucked in behind the cover. It shows the note at a
+    slight tilt (so it's a real widget you can type on, just turned a little), and its right edge is the
+    cover's edge, so whatever of the note is further right is under the cover."""
+
+    def __init__(self, book, note):
+        super().__init__(book)
+        self.note = note
+        self.setScene(QGraphicsScene(self))
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet("background: transparent; border: none;")
+        self.viewport().setAutoFillBackground(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform |
+                            QPainter.RenderHint.TextAntialiasing)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setGeometry(0, 0, book.ox, book.height())
+        self.scene().setSceneRect(0, 0, book.ox, book.height())
+        self.hide()
+
+    def drawForeground(self, p, rect):
+        """The cover's shade on the paper, just where it goes in under it."""
+        n = self.note
+        if n.proxy is None:
+            return
+        path = QPainterPath()
+        path.addPolygon(n.proxy.mapToScene(QPolygonF(n.paper().adjusted(0, 6, 0, -6))))
+        E = self.width()
+        g = QLinearGradient(E - 18, 0, E, 0)
+        g.setColorAt(0, qc("#000000", 0))
+        g.setColorAt(1, qc("#000000", 75))
+        p.save()
+        p.setClipPath(path)
+        p.fillRect(QRectF(E - 18, 0, 18, self.height()), g)
+        p.restore()
+
+
 class ShoppingNote(NotePaper, QWidget):
-    """The shopping list: a note clipped to the cover's left edge, out while the To-Do pages are open.
-    Tick something off and it's crossed out where it is; "clear ticked" takes those off. Drag an item up and
-    down, or onto the To-Do page (and a task from there onto the note); right-click for the rest."""
-    M, PW, OVER = 16, 212, 28            # shadow room, the paper's width, how far it reaches over the cover
+    """The shopping list: a slip of paper tucked in behind the book's cover while the To-Do pages are open.
+    Its edge sticks out; bring the mouse to it and it slides out, at a slight tilt, and "tuck away" slides it
+    back. Tick something off and it's crossed out where it is; "clear ticked" takes those off. Drag an item up
+    and down, or onto the To-Do page (and a task from there onto the note); right-click for the rest."""
+    M, PW = 16, 212                      # shadow room, the paper's width
+    TUCK = 30                            # how much of it stays in under the cover when it's out
+    PEEK = 34                            # how much of it shows when it's tucked away
+    NEAR = 30                            # how near its edge the mouse has to come to bring it out
     TOP = 52                             # the paper's top to its first line
+    bare = True                          # (tucked in the book: no clip, tack or tape)
+    SPOTS = (0.0, 1.0, 2.0)              # gone (all under the cover), peeking, out
+    TILTS = (-5.0, -3.6, -2.2)
 
     def __init__(self, book):
-        super().__init__(book)
+        super().__init__(None)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.book, self.app = book, book.app
-        self.page = self                 # (for the right-click menu)
+        self.page = book                 # (the right-click menu opens on the book's window)
         self.setMouseTracking(True)
         self.scroll = 0.0
         self.max_scroll = 0.0
@@ -5394,55 +5449,120 @@ class ShoppingNote(NotePaper, QWidget):
         self.ext = None                  # a task dragged here from the To-Do page: (task, index)
         self.editing = None
         self.entry, self.entry_T = None, None
-        self.out = 1.0                   # how far it's slid out from behind the cover (0 tucked away, 1 out)
-        self.coming = True               # sliding out (or back in)
+        self.new_k, self.got = 0, False
+        self.fm = QFontMetricsF(self.app.fonts.hand)
+        self.state, self.s = "gone", 0.0
+        self.armed = True                # (after "tuck away", the mouse has to go away and come back)
+        self.top_y = book.oy + 58
+        self.proxy = None
         self.anim = QVariantAnimation(self)
-        self.anim.valueChanged.connect(self._slid)
-        self.anim.finished.connect(self._slid_all)
-        self.hide()
+        self.anim.valueChanged.connect(self.set_s)
+        self.anim.finished.connect(self._arrived)
+        self.watch = QTimer(self)
+        self.watch.setInterval(70)
+        self.watch.timeout.connect(self.watch_mouse)
+        self.resize(self.PW + 2 * self.M, 300)
+        self.stage = NoteStage(book, self)
+        self.proxy = self.stage.scene().addWidget(self)
+        self.set_s(0.0)
 
-    # -- sliding out from behind the cover (and back in)
-    def slide(self, coming):
-        """Pull the note out from behind the cover, or tuck it back in, from wherever it's got to."""
-        if coming == self.coming and (self.anim.state() == QAbstractAnimation.State.Running or
-                                      self.out == (1.0 if coming else 0.0)):
+    # -- tucked in, peeking out, or out
+    def spot(self, s):
+        """(x, tilt) for s: 0 all under the cover, 1 its edge showing, 2 out."""
+        E, M = self.book.ox, self.M
+        xs = (E + 16 - M, E - self.PEEK - M, E + self.TUCK - M - self.PW)
+        s = min(s, 2.12)                                   # (a touch too far, but never off the cover's edge)
+        i = 0 if s < 1 else 1
+        f = s - i
+        return xs[i] + (xs[i + 1] - xs[i]) * f, self.TILTS[i] + (self.TILTS[i + 1] - self.TILTS[i]) * f
+
+    def set_s(self, v):
+        self.s = float(v)
+        x, tilt = self.spot(self.s)
+        if self.anim.state() == QAbstractAnimation.State.Running and self.anim.duration():
+            k = self.anim.currentTime() / self.anim.duration()      # it swings a little as it moves, and settles
+            tilt -= 1.6 * math.sin(math.pi * k) * (1 if self.anim.endValue() > self.anim.startValue() else -.6)
+        self.proxy.setPos(x, self.top_y)
+        self.proxy.setRotation(tilt)
+
+    def go(self, state):
+        """Slide to gone, peek or out, from wherever it's got to."""
+        target = {"gone": 0.0, "peek": 1.0, "out": 2.0}[state]
+        running = self.anim.state() == QAbstractAnimation.State.Running
+        if state == self.state and (running or self.s == target):
             return
-        self.coming = coming
+        self.state = state
         self.anim.stop()
-        left = (1.0 - self.out) if coming else self.out
-        self.anim.setDuration(int((720 if coming else 380) * max(.25, left)))
-        self.anim.setStartValue(self.out)
-        self.anim.setEndValue(1.0 if coming else 0.0)
-        self._slid(self.out)
+        if state != "out" and self.stage.hasFocus() or state != "out" and self.isAncestorOf(QApplication.focusWidget()):
+            self.book.setFocus()                           # (no typing on it while it's tucked away)
+        if state != "gone":
+            self.stage.show()
+            self.watch.start()
+        dist = abs(target - self.s)
+        if dist < 1e-3:
+            self.set_s(target)
+            self._arrived()
+            return
+        coming = target > self.s
+        curve = QEasingCurve(QEasingCurve.Type.OutBack if coming else QEasingCurve.Type.InOutCubic)
+        if coming:
+            curve.setOvershoot(1.0)
+        self.anim.setEasingCurve(curve)
+        self.anim.setDuration(int(300 + 230 * dist if coming else 220 + 150 * dist))
+        self.anim.setStartValue(self.s)
+        self.anim.setEndValue(target)
         self.anim.start()
 
-    def _slid(self, v):
-        self.out = float(v)
-        if self.out < 1.0 and self.entry is not None:
-            self.entry.hide()
-            if self.editing:
-                self.editing[1].hide()
+    def _arrived(self):
+        if self.state == "gone":
+            self.stage.hide()
+            self.watch.stop()
+        self.set_s(self.s)
         self.update()
 
-    def _slid_all(self):
-        if self.coming:
-            self.place()
-            if self.editing:
-                self.editing[1].show()
-        else:
-            self.hide()
-        self.update()
+    def remember(self, out):
+        if bool(self.app.settings.get("shop_note_out")) != out:
+            self.app.settings["shop_note_out"] = out
+            self.app.schedule_save()
 
-    def slid(self):
-        """(how far across it is, its tilt, how much of it shows over the cover) for self.out."""
-        v = self.out
-        if self.coming:                  # out it comes, a touch too far, and settles back
-            c, u = 1.4, v - 1
-            pos = u * u * ((c + 1) * u + c) + 1
-        else:                            # tucked smoothly back in
-            pos = v * v * (3 - 2 * v)
-        settle = v * v * (3 - 2 * v)
-        return (1 - pos) * (self.PW + 24), -5 * (1 - settle), max(0.0, min(1.0, (v - .8) / .2))
+    def pull_out(self):
+        if self.wanted() and self.state != "out":
+            self.go("out")
+            self.remember(True)
+
+    def tuck_away(self):
+        self.armed = False
+        self.hover = None
+        self.go("peek")
+        self.remember(False)
+
+    def near_zone(self):
+        """Where the mouse brings it out: around the bit of it that's showing (in the strip's coordinates)."""
+        r = self.proxy.mapRectToScene(self.paper())
+        r.setRight(min(r.right(), self.book.ox))
+        return r.adjusted(-self.NEAR, -self.NEAR / 2, 0, self.NEAR / 2)
+
+    def watch_mouse(self):
+        if self.state == "gone" or self.book.isMinimized() or not self.book.isVisible():
+            return
+        near = self.near_zone().contains(QPointF(self.stage.mapFromGlobal(QCursor.pos())))
+        if not near:
+            self.armed = True
+        elif self.state == "peek" and self.armed and not QApplication.mouseButtons():
+            self.pull_out()
+
+    # -- between this note and the book's window
+    def to_book(self, pt):
+        st = self.stage
+        return QPointF(st.mapTo(self.book, st.mapFromScene(self.proxy.mapToScene(QPointF(pt)))))
+
+    def from_book(self, pt):
+        st = self.stage
+        return self.proxy.mapFromScene(st.mapToScene(st.mapFrom(self.book, QPointF(pt).toPoint())))
+
+    def over(self, pos):
+        """Is this point (in the note's coordinates) on the part of the paper that's showing?"""
+        return self.paper().contains(pos) and self.to_book(pos).x() < self.book.ox
 
     # -- layout
     def make_entry(self):
@@ -5459,10 +5579,11 @@ class ShoppingNote(NotePaper, QWidget):
         return b.mode == "todo" and not self.app.waiting_for_password()
 
     def refresh(self):
-        """After the book's pages are put out: come out (or go away) with the To-Do pages, and list what's on it."""
+        """After the book's pages are put out: tuck in (or go in all the way) with the To-Do pages, and list
+        what's on it."""
         if not self.wanted():
-            if self.isVisible():
-                self.slide(False)                          # back in behind the cover
+            if self.state != "gone":
+                self.go("gone")                            # in under the cover
             return
         if self.entry is None or self.entry_T is not self.app.T:
             self.make_entry()
@@ -5476,7 +5597,7 @@ class ShoppingNote(NotePaper, QWidget):
         self.fm = QFontMetricsF(self.app.fonts.hand)
         self.b = L * .5
         self.tx = self.M + 18 + self.b + 12
-        self.tw = self.M + self.PW - 16 - self.tx
+        self.tw = self.vis_right() - 12 - self.tx
         self.rows, k = [], 0
         for t in self.app.store.todos:
             if not t["done"] and todo_section(t) == "shop":
@@ -5487,32 +5608,29 @@ class ShoppingNote(NotePaper, QWidget):
         self.got = bool(shopping_got(self.app))
         content = (k + 1 + (1 if self.got else 0)) * L
         bk = self.book
-        ph = max(self.TOP + 4 * L + 18, min(self.TOP + content + 18, bk.H - 150))
-        x = bk.ox + self.OVER - self.M - self.PW
-        self.setGeometry(int(x), int(bk.oy + 58), int(self.PW + 2 * self.M), int(ph + 2 * self.M))
-        self.max_scroll = max(0.0, self.TOP + content + 14 - ph)
+        foot = self.foot()
+        ph = max(self.TOP + 4 * L + 18 + foot, min(self.TOP + content + 18 + foot, bk.H - 150))
+        self.resize(int(self.PW + 2 * self.M), int(ph + 2 * self.M))
+        self.top_y = bk.oy + 58
+        self.proxy.setTransformOriginPoint(QPointF(self.M + self.PW, self.height() / 2))
+        self.max_scroll = max(0.0, self.TOP + content + 14 + foot - ph)
         self.scroll = min(self.scroll, self.max_scroll)
         self.place()
-        if not self.isVisible():
-            self.out, self.coming = 0.0, False
-            self.show()
-            self.raise_()
-            self.slide(True)
-        elif not self.coming:
-            self.slide(True)                               # it was going back in: out it comes again
-        if self.out < 1.0:
-            self.entry.hide()
+        if self.state == "gone":
+            self.go("out" if self.app.settings.get("shop_note_out") else "peek")
+        else:
+            self.set_s(self.s)
         self.update()
 
     def paper(self):
         return QRectF(self.M, self.M, self.PW, self.height() - 2 * self.M)
 
+    def vis_right(self):
+        """Where the paper goes in under the cover, when it's out."""
+        return self.M + self.PW - self.TUCK
+
     def paper_seed(self):
         return "shopping"
-
-    def paint_clip(self, p, T, x, y):
-        """Classic: the gold clip holds it to the cover, at its top right."""
-        NotePaper.paint_clip(self, p, T, self.paper().right() - 22, y)
 
     def row_top(self, k):
         return self.paper().top() + self.TOP + k * self.app.line_h - self.scroll
@@ -5520,10 +5638,14 @@ class ShoppingNote(NotePaper, QWidget):
     def baseline(self, k):
         return self.row_top(k) + self.app.base
 
+    def foot(self):
+        """Room at the bottom of the paper for "tuck away"."""
+        return self.app.line_h * .9
+
     def view(self):
-        """Where the list shows: below the heading, above the paper's bottom."""
+        """Where the list shows: below the heading, above "tuck away" at the paper's bottom."""
         r = self.paper()
-        return QRectF(r.left() + 6, r.top() + self.TOP - 6, r.width() - 12, r.height() - self.TOP - 2)
+        return QRectF(r.left() + 6, r.top() + self.TOP - 6, r.width() - 12, r.height() - self.TOP - 2 - self.foot())
 
     def place(self):
         y = self.baseline(self.new_k)
@@ -5542,7 +5664,21 @@ class ShoppingNote(NotePaper, QWidget):
         y = self.baseline(self.new_k + 1)
         return QRectF(self.tx - 2, y - self.app.line_h * .7, w, self.app.line_h * .9)
 
+    def heading_y(self):
+        return self.paper().top() + 38
+
+    def tuck_y(self):
+        return self.paper().bottom() - 15
+
+    def tuck_rect(self):
+        fm = QFontMetricsF(self.app.fonts.hand_small)
+        w = fm.horizontalAdvance("tuck away ›") + 6
+        y = self.tuck_y()
+        return QRectF(self.vis_right() - 12 - w, y - fm.ascent() - 4, w + 4, fm.height() + 6)
+
     def hit(self, pos):
+        if self.tuck_rect().contains(pos):
+            return ("tuck", None)
         if not self.view().contains(pos):
             return None
         L = self.app.line_h
@@ -5551,9 +5687,9 @@ class ShoppingNote(NotePaper, QWidget):
             if self.box_rect(k).adjusted(-5, -5, 5, 5).contains(pos):
                 return ("box", t)
             if top <= pos.y() < top + len(lines) * L:
-                if pos.x() >= self.paper().right() - 26:
+                if self.vis_right() - 30 <= pos.x() < self.vis_right():
                     return ("del", t)
-                if pos.x() >= self.tx - 4:
+                if self.tx - 4 <= pos.x() < self.vis_right():
                     return ("text", t)
         if self.got and self.clear_rect().contains(pos):
             return ("clear", None)
@@ -5568,33 +5704,7 @@ class ShoppingNote(NotePaper, QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(AA)
-        if self.out >= 1.0 and self.anim.state() != QAbstractAnimation.State.Running:
-            self.paint_note(p)
-            p.end()
-            return
-        dx, tilt, over = self.slid()
-        edge = self.book.ox - self.x()                     # the cover's edge: it comes out from behind it
-        pivot = QPointF(self.M + self.PW, self.M)
-
-        def draw():
-            p.save()
-            p.translate(dx, 0)
-            p.translate(pivot)
-            p.rotate(tilt)
-            p.translate(-pivot)
-            self.paint_note(p)
-            p.restore()
-
-        p.save()
-        p.setClipRect(QRectF(0, 0, edge, self.height()))
-        draw()
-        p.restore()
-        if over > 0:                                       # and last, the bit over the cover (the clip, the tape)
-            p.save()
-            p.setOpacity(over)
-            p.setClipRect(QRectF(edge, 0, self.width() - edge, self.height()))
-            draw()
-            p.restore()
+        self.paint_note(p)
         p.end()
 
     def paint_note(self, p):
@@ -5607,7 +5717,7 @@ class ShoppingNote(NotePaper, QWidget):
         else:
             self.paint_classic(p, T, c)
         r, L = self.paper(), self.app.line_h
-        y = r.top() + 38                                   # the heading, with how many are still to get
+        y = self.heading_y()                               # the heading, with how many are still to get
         p.setFont(f.hand)
         p.setPen(T.ink)
         p.drawText(QPointF(self.M + 18, y), "Shopping")
@@ -5615,11 +5725,15 @@ class ShoppingNote(NotePaper, QWidget):
         p.setPen(QPen(qc(T.ink, 170), 1.3))
         p.drawLine(QPointF(self.M + 18, y + 4), QPointF(self.M + 18 + w + 6, y + 3))
         n = sum(1 for t, _, _ in self.rows if not t.get("got"))
+        p.setFont(f.hand_small)
         if n:
-            p.setFont(f.hand_small)
             p.setPen(T.pencil)
             p.drawText(QPointF(self.M + 18 + w + 14, y), str(n))
+        tr = self.tuck_rect()                              # put it back in the book
+        p.setPen(shade(T.red, .75) if self.hover and self.hover[0] == "tuck" else qc(T.pencil, 220))
+        p.drawText(QPointF(tr.left() + 3, self.tuck_y()), "tuck away ›")
         v = self.view()
+        right = self.vis_right()
         p.save()
         p.setClipRect(v)
         if self.app.settings["rules"]:
@@ -5638,7 +5752,7 @@ class ShoppingNote(NotePaper, QWidget):
             if self.book.todo_flash == t["id"]:            # just picked in Find
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(qc(T.select, 200))
-                p.drawRoundedRect(QRectF(self.M + 12, self.row_top(k) + 3, r.width() - 22, len(lines) * L - 4), 5, 5)
+                p.drawRoundedRect(QRectF(self.M + 12, self.row_top(k) + 3, right - self.M - 16, len(lines) * L - 4), 5, 5)
             got = bool(t.get("got"))
             moving = dragging and self.drag["t"] is t
             paint_checkbox(p, T, self.box_rect(k), got, t["id"])
@@ -5657,7 +5771,7 @@ class ShoppingNote(NotePaper, QWidget):
                     p.drawLine(QPointF(self.tx - 3, by - asc * .3 + 1), QPointF(self.tx + lw + 4, by - asc * .34 - 1))
             if self.hover and self.hover[1] is t and not dragging:
                 p.setPen(T.red if self.hover[0] == "del" else T.faint)
-                p.drawText(QPointF(r.right() - 22, self.baseline(k)), "×")
+                p.drawText(QPointF(right - 22, self.baseline(k)), "×")
         p.setFont(f.hand)
         p.setPen(T.pencil)
         p.drawText(QPointF(self.M + 19, self.baseline(self.new_k)), "+")
@@ -5674,20 +5788,20 @@ class ShoppingNote(NotePaper, QWidget):
             pen = QPen(T.red, 2)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
-            p.drawLine(QPointF(self.M + 14, ly), QPointF(r.right() - 14, ly))
+            p.drawLine(QPointF(self.M + 14, ly), QPointF(right - 8, ly))
         p.restore()
-        if self.max_scroll > 0:                            # more below (or above): a little fade at that edge
+        if self.max_scroll > 0:                            # more below (or above)
             for edge, more in ((v.top(), self.scroll > 0), (v.bottom(), self.scroll < self.max_scroll)):
                 if more:
                     p.setPen(T.pencil)
                     p.setFont(f.hand_small)
-                    p.drawText(QPointF(r.right() - 26, edge + (14 if edge == v.top() else -4)), "⋯")
+                    p.drawText(QPointF(right - 26, edge + (14 if edge == v.top() else -4)), "⋯")
         if dragging and self.drag_pos is not None and self.drop and self.drop[0] == "shop":
             self.paint_ghost(p, self.drag_pos, self.drag["t"])
 
     def paint_ghost(self, p, pos, t):
         T, f = self.app.T, self.app.fonts
-        text = self.fm.elidedText(t["text"], Qt.TextElideMode.ElideRight, 200)
+        text = self.fm.elidedText(t["text"], Qt.TextElideMode.ElideRight, 150)
         r = QRectF(pos.x() + 14, pos.y() + 6, self.fm.horizontalAdvance(text) + 16, self.fm.height() + 6)
         p.setPen(QPen(qc(T.ink, 60), 1))
         p.setBrush(qc(T.paper_light, 235))
@@ -5703,7 +5817,7 @@ class ShoppingNote(NotePaper, QWidget):
         self.update()
 
     def wheelEvent(self, e):
-        if self.max_scroll > 0 and self.out >= 1.0:
+        if self.max_scroll > 0 and self.state == "out":
             self.set_scroll(self.scroll - e.angleDelta().y() / 120 * self.app.line_h)
 
     def scroll_to(self, t):
@@ -5717,19 +5831,25 @@ class ShoppingNote(NotePaper, QWidget):
         c = self.book.left.content
         if not isinstance(c, TodoContent):
             return None, None
-        at = self.book.left.mapFromGlobal(self.mapToGlobal(pos))
-        if not self.book.left.rect().contains(at.toPoint()):
+        at = self.book.left.mapFrom(self.book, self.to_book(pos).toPoint())
+        if not self.book.left.rect().contains(at):
             return c, None
         return c, c.drop_at(QPointF(at))
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.RightButton or self.out < 1.0:      # (not while it's on the move)
+        if self.state != "out" or self.anim.state() == QAbstractAnimation.State.Running and self.anim.endValue() < 2:
+            if e.button() == Qt.MouseButton.LeftButton and self.state == "peek":
+                self.pull_out()                            # click the bit that's showing: out it comes
+            return
+        if e.button() == Qt.MouseButton.RightButton:
             return
         hit = self.hit(e.position())
         if not hit:
             return
         kind, t = hit
-        if kind == "box":
+        if kind == "tuck":
+            self.tuck_away()
+        elif kind == "box":
             self.book.toggle_todo(t)
         elif kind == "del":
             self.book.delete_todo(t)
@@ -5749,21 +5869,24 @@ class ShoppingNote(NotePaper, QWidget):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 self.drag_pos = pos
                 c, drop = self.page_drop(pos)
-                if self.rect().contains(pos.toPoint()) or drop is None:
+                if self.over(pos) or drop is None:
                     self.drop = ("shop", self.index_at(pos.y(), d["t"]))
                     if c is not None:
                         c.show_drop(None)
                 else:
                     self.drop = drop
-                    c.show_drop(d["t"], drop, self.book.left.mapFromGlobal(self.mapToGlobal(pos)))
+                    c.show_drop(d["t"], drop, QPointF(self.book.left.mapFrom(self.book, self.to_book(pos).toPoint())))
                 self.update()
+            return
+        if self.state != "out":
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
             return
         hit = self.hit(pos)
         hover = (hit[0], hit[1]) if hit else None
         if hover != self.hover:
             self.hover = hover
             self.update()
-        self.setCursor(Qt.CursorShape.PointingHandCursor if hit and hit[0] in ("box", "del", "clear")
+        self.setCursor(Qt.CursorShape.PointingHandCursor if hit and hit[0] in ("box", "del", "clear", "tuck")
                        else Qt.CursorShape.IBeamCursor if hit else Qt.CursorShape.ArrowCursor)
 
     def mouseReleaseEvent(self, e):
@@ -5783,7 +5906,7 @@ class ShoppingNote(NotePaper, QWidget):
             self.update()
 
     def contextMenuEvent(self, e):
-        if self.out < 1.0:
+        if self.state != "out":
             return
         hit = self.hit(e.pos().toPointF())
         if hit and hit[0] in ("box", "text", "del"):
@@ -5818,11 +5941,14 @@ class ShoppingNote(NotePaper, QWidget):
         self.editing = (t, ed, k)
         self.place()
         ed.show()
+        self.stage.setFocus()
         ed.setFocus()
         self.update()
 
     def focus(self):
         if self.entry is not None:
+            self.pull_out()
+            self.stage.setFocus()
             self.entry.setFocus()
 
 
