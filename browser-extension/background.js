@@ -83,25 +83,26 @@ async function handle(msg, sender) {
       if (!user) user = ((await getKept("user", tab, USER_MS)) || {}).user || "";
       const password = String(msg.password || "");
       if (!password) return {};
-      await store.set({ [`signin:${tab}`]: { url: sender.url, user, password, time: Date.now() } });
+      const names = (Array.isArray(msg.names) ? msg.names : []).slice(0, 4).map((n) => String(n || "").slice(0, 150));
+      await store.set({ [`signin:${tab}`]: { url: sender.url, user, password, names, time: Date.now() } });
       return {};
     }
     case "offer-save": {                       // the page after it: worth offering to save?
+      // Offered again on each page that follows until it's answered (Save, Not now, never) or a few minutes
+      // pass, so a sign-in that goes on to another site (Google, then YouTube) doesn't lose the card.
       const s = await getKept("signin", tab, CAPTURE_MS);
-      if (!s || s.offered) return {};
-      const r = await askApp({ type: "check", url: s.url, user: s.user, password: s.password });
+      if (!s) return {};
+      const r = await askApp({ type: "check", url: s.url, user: s.user, password: s.password, names: s.names || [] });
       if (!r.offer) {
         await forget(tab);
         return {};
       }
-      s.offered = true;
-      await store.set({ [`signin:${tab}`]: s });
       return { offer: r.offer, site: r.site, user: s.user, theme: r.theme };
     }
     case "save": {
       const s = await getKept("signin", tab, CAPTURE_MS);
       if (!s) return {};
-      const r = await askApp({ type: "save", url: s.url, user: s.user, password: s.password });
+      const r = await askApp({ type: "save", url: s.url, user: s.user, password: s.password, names: s.names || [] });
       if (r.saved) await forget(tab);
       return r;
     }

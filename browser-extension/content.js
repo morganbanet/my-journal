@@ -210,6 +210,14 @@
   const passwordBoxes = () => [...document.querySelectorAll("input[type=password]")].filter(usable);
   let watching = null;
 
+  // what the page calls its site, for naming a saved login ("Open University", not "open")
+  function siteNames() {
+    const meta = (sel) => (document.querySelector(sel) || {}).content || "";
+    return [meta('meta[property="og:site_name"]'), meta('meta[name="application-name"]'),
+            meta('meta[name="apple-mobile-web-app-title"]'), document.title || ""]
+      .map((s) => String(s).replace(/\s+/g, " ").trim().slice(0, 150));
+  }
+
   function signedIn(e) {
     if (!e.isTrusted || (card && e.target === card.host)) return;
     const pw = typedPasswords();
@@ -230,7 +238,7 @@
       if (hidden) user = hidden.value;
     }
     // a new or changed password is typed last (sign-up, change password)
-    ask({ type: "signed-in", user, password: pw[pw.length - 1].value });
+    ask({ type: "signed-in", user, password: pw[pw.length - 1].value, names: siteNames() });
     clearInterval(watching);                   // did it work? the sign-in form goes away if it did
     let n = 0;
     watching = setInterval(() => {

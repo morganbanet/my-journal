@@ -220,6 +220,36 @@ class Autofill:
             return host
         return b.split(".")[0] or host
 
+    # words around a site's name in a sign-in page's title: "Sign in to your PayPal account", "Sign in - Google Accounts"
+    LOGIN_WORDS = re.compile(
+        r"\b(?:single\s+sign[\s-]?on|sign[\s-]?in|sign[\s-]?on|sign[\s-]?up|log[\s-]?in|log[\s-]?on|login|logon|signin|"
+        r"my\s+account|accounts?|welcome|identity|authentication|authenticate|verification|verify|sso|portal|"
+        r"to\s+continue|continue|password|secure|page|home|your|with|to|of\s+the|for)\b", re.I)
+
+    @classmethod
+    def page_name(cls, host, names):
+        """What the page calls its site, if it plainly is this site: "Open University" for ou-identity.open.ac.uk
+        titled "Sign in | The Open University". Its own og:site_name first, then the parts of its title.
+        None if nothing fits, and the login is named after the address instead."""
+        label = re.sub(r"[^a-z0-9]", "", cls.site_name(host).lower())
+        if not label or label == host.replace(".", "") or len(label) < 2:
+            return None
+        for raw in names or []:
+            raw = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or ""))[:150]
+            picks = []
+            for part in re.split(r"\s+[|\-\u2013\u2014\u00b7:\u2022»›]\s+|\s*[|\u00b7\u2022»›]\s*", raw):
+                name = cls.LOGIN_WORDS.sub(" ", part)
+                name = re.sub(r"^\s*the\s+", "", re.sub(r"\s+", " ", name), flags=re.I).strip(" -–—:|·,.!?'\"")
+                if re.fullmatch(r"[\w-]+(\.[a-z]{2,})+", name, re.I):       # "reddit.com": the address again
+                    name = name.split(".")[0]
+                key = re.sub(r"[^a-z0-9]", "", name.lower())
+                if (name and len(name) <= 40 and len(name.split()) <= 5 and key
+                        and (label in key or (len(key) >= 3 and key in label))):
+                    picks.append(name)
+            if picks:
+                return min(picks, key=len)
+        return None
+
     @classmethod
     def fits(cls, login, page_host):
         return bool(page_host) and cls.base(page_host) in {cls.base(h) for h in cls.login_hosts(login)}
@@ -6237,7 +6267,8 @@ class App:
         if not host or not url.lower().startswith(("https://", "http://")):
             return {"logins": []}
         if kind in ("check", "save", "never"):
-            return self.autofill_saving(kind, url, host, str(req.get("user") or ""), str(req.get("password") or ""))
+            names = req.get("names") if isinstance(req.get("names"), list) else []
+            return self.autofill_saving(kind, url, host, str(req.get("user") or ""), str(req.get("password") or ""), names)
         if not self.store.vault:
             return {"logins": []}
         if kind == "query":
@@ -6273,9 +6304,10 @@ class App:
             same = next((e for e in fits if not (e.get("user") or "").strip() and e.get("password") == password), None)
         return same
 
-    def autofill_saving(self, kind, url, host, user, password):
+    def autofill_saving(self, kind, url, host, user, password, names=()):
         """A sign-in the browser just sent: is it new? Save it (or its new password), or never ask for this site."""
         site = Autofill.base(host)
+        name = Autofill.page_name(host, names) or Autofill.site_name(host)
         never = self.settings.setdefault("autofill_never", [])
         if kind == "never":
             if Autofill.tag(site) not in never:
@@ -6288,22 +6320,22 @@ class App:
             if self.vault is None:             # locked: going by the site alone (one there? then it's saved)
                 if self.store.vault and Autofill.tag(site) in self.store.vault_sites:
                     return {}
-                return {"offer": "save", "site": site}
+                return {"offer": "save", "site": name}
             e = self.autofill_same_user(host, user, password)
             if e is None:
-                return {"offer": "save", "site": site}
+                return {"offer": "save", "site": name}
             if e.get("password") == password and (e.get("user") or "").strip():
                 return {}
-            return {"offer": "update", "site": site}
+            return {"offer": "update", "site": e.get("site") or name}
         # save
-        if not self.autofill_unlock(f"To save your login for {site} in My Journal."):
+        if not self.autofill_unlock(f"To save your login for {name} in My Journal."):
             return {}
         from urllib.parse import urlsplit
         parts = urlsplit(url)
         e = self.autofill_same_user(host, user, password)
         updated = e is not None
         if e is None:
-            e = {"id": new_id(), "site": Autofill.site_name(host), "user": user, "password": password,
+            e = {"id": new_id(), "site": name, "user": user, "password": password,
                  "url": f"{parts.scheme}://{parts.netloc}", "notes": ""}
             self.vault["entries"].append(e)
         elif e.get("password") == password and (e.get("user") or "").strip():
