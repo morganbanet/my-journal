@@ -1493,12 +1493,27 @@ class LinedTextEdit(QTextEdit):
             self.viewport().update()
 
     def _on_page(self, e):
-        """A click below a page's last line goes on its last line, not the next page's first."""
-        bottom = self.lines * self.page.L - 2
-        if self.pinned is None or e.position().y() <= bottom:
+        """A click (or a drag) below a page's last line goes on its last line, not the next page's first; above
+        its first line, on its first line, not the last of the page before."""
+        top, bottom = 2, self.lines * self.page.L - 2
+        y = e.position().y()
+        if self.pinned is None or top <= y <= bottom:
             return e
-        pos = QPointF(e.position().x(), bottom)
+        pos = QPointF(e.position().x(), min(max(y, top), bottom))
         return QMouseEvent(e.type(), pos, e.globalPosition(), e.button(), e.buttons(), e.modifiers())
+
+    def caret_line(self, pos):
+        """(block layout, line) the cursor at pos is on. The end of a line that wraps onto the next is also
+        where the next one starts: it counts as the end of the first (so clicking at the end of a page's last
+        line keeps you on that page, and the page turns when what you type goes onto the next)."""
+        b = self.document().findBlock(pos)
+        if not b.isValid():
+            return None, None
+        bl, i = b.layout(), pos - b.position()
+        ln = bl.lineForTextPosition(i)
+        if ln.isValid() and ln.lineNumber() > 0 and i == ln.textStart():
+            ln = bl.lineAt(ln.lineNumber() - 1)
+        return (bl, ln) if ln.isValid() else (None, None)
 
     def mousePressEvent(self, e):
         super().mousePressEvent(self._on_page(e))
@@ -1604,9 +1619,11 @@ class LinedTextEdit(QTextEdit):
                         p.fillRect(QRectF(at.x() + min(x0, x1), y, abs(x1 - x0), ln.height()), T.select)
                     ln.draw(p, at)
                 if bs <= caret < bs + b.length():
-                    ln = bl.lineForTextPosition(caret - bs)
-                    if ln.isValid() and top <= at.y() + ln.y() < bottom:
-                        bl.drawCursor(p, QPointF(0, 0), caret - bs, 2)
+                    _, ln = self.caret_line(caret)
+                    if ln is not None and top <= at.y() + ln.y() < bottom:
+                        x = ln.cursorToX(caret - bs)
+                        x = x[0] if isinstance(x, tuple) else x
+                        p.fillRect(QRectF(at.x() + x, at.y() + ln.y(), 2, ln.height()), T.ink)
             b = b.next()
         p.end()
 
@@ -1934,12 +1951,16 @@ class JournalContent(Content):
 
     def line_of_cursor(self):
         """Which line of the day the cursor's on (0 = the day's first)."""
-        r = self.edit.cursorRect()
-        return int((r.top() + r.height() / 2 + (self.edit.pinned or 0)) // self.page.L)
+        bl, ln = self.edit.caret_line(self.edit.textCursor().position())
+        if ln is None:
+            r = self.edit.cursorRect()
+            return int((r.top() + r.height() / 2 + (self.edit.pinned or 0)) // self.page.L)
+        return int((bl.position().y() + ln.y() + ln.height() / 2) // self.page.L)
 
     def cursor_moved(self):
-        """Writing past the bottom of the page (or back up past its top): carry on on the page it's on now."""
-        if not self.edit.hasFocus() or self.book.flipping:
+        """Writing past the bottom of the page (or back up past its top): carry on on the page it's on now.
+        Never while the mouse is down (clicking and selecting stay on the page: only the corner turns it)."""
+        if not self.edit.hasFocus() or self.book.flipping or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
             return
         part = self.line_of_cursor() // self.lpp
         if part != self.part:
