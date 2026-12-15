@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -5285,9 +5285,14 @@ class BookWindow(QWidget):
             return PasswordListContent(page) if left else PasswordDetailContent(page)
         return SettingsContent(page) if left else AboutContent(page)
 
-    def render_spread(self):
+    def render_spread(self, keep_scroll=False):
+        """Draw both pages afresh. keep_scroll: the same pages, changed (a task ticked, say): stay scrolled where
+        they were, rather than jumping back to the top."""
         for page in (self.left, self.right):
+            old = page.content
             page.set_content(self.content_for(page))
+            if keep_scroll and old is not None and type(old) is type(page.content) and old.scroll:
+                page.content.set_scroll(old.scroll)
         if hasattr(self, "shop_note"):
             self.shop_note.refresh()
 
@@ -5418,7 +5423,7 @@ class BookWindow(QWidget):
     # -- to-do actions
     def todos_changed(self, focus=False):
         self.app.schedule_save()
-        self.render_spread()
+        self.render_spread(keep_scroll=True)
         if focus:
             if self.todo_focus == "shop" and self.shop_note.wanted():
                 self.shop_note.focus()
@@ -5558,7 +5563,10 @@ class BookWindow(QWidget):
         todos = self.app.store.todos
         if t not in todos:
             return
-        others = [x for x in todos if not x["done"] and x is not t and todo_section(x) == section]
+        if section == "shop":                           # (the shopping note shows only what's still to get)
+            others = [x for x in todos if not x["done"] and x is not t and todo_section(x) == section]
+        else:                                           # (Today and Soon show crossed-off tasks too, in place)
+            others = [x for x in todos if not x.get("archived") and x is not t and todo_section(x) == section]
         if section != "shop":
             t.pop("got", None)                          # off the shopping list: not ticked any more
         t["when"] = section
