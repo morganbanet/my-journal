@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.3.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.4.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +79,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.2.3_amd64.deb
+sudo apt install ./my-journal_1.2.4_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -111,7 +111,7 @@ It makes `installer/Output/my-journal_<version>_amd64.deb`.
   - **A page**: *page 12*, *p12* or just *12*, including a page a long day carries on to.
   - Nothing typed lists your latest pages. Use the arrow keys and Enter, or click.
 - **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
-- **Turn pages**: click the curled corner at the bottom of a page, press Page Up / Page Down, or use the scroll wheel (down for the next pages, up for the ones before), anywhere over the book. Scroll slowly and each notch turns one spread; flick the wheel and the pages riffle through, the faster you scroll the further they go. A flick forwards stops at today, and scrolling the other way stops a flick.
+- **Turn pages**: click the curled corner at the bottom of a page, press Page Up / Page Down, or use the scroll wheel (down for the next pages, up for the ones before), anywhere over the book. Scroll slowly and each notch turns one spread; flick the wheel and the pages riffle through, the faster you scroll the further they go. A flick forwards from earlier pages stops at today (scroll on to carry on past it), and scrolling the other way stops a flick.
 - **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme) always takes you back to today's page, from anywhere in the book.
 - **Tabs**: the coloured tabs on the right side switch between **Journal**, **To-Do**, **Sticky Notes** and **Settings**.
 - **Move the book**: drag it by the leather cover. Right-click the cover for more options.
@@ -220,22 +220,33 @@ Because the file is tied to your Windows account, copying `journal.dat` to anoth
 
 ### Your journal's password
 
-Your journal has one password, used for everything that asks for one: **Ask for a password**, keeping it in a folder you choose, and **Passwords**. You choose it the first time any of them needs it, and after that they all ask for the same one. It can't be recovered if you forget it.
+Your journal has one password, used for everything that asks for one: **locking the book**, keeping it in a folder you choose, and **Passwords**. You choose it the first time any of them needs it, and after that they all ask for the same one. It can't be recovered if you forget it.
 
 **To change it,** choose **change your journal's password** in Settings (it shows once your journal has a password). Type the current one and the new one twice. Everything that uses it switches to the new one: the journal on this PC, the copy in your folder, and Passwords.
 
 - If your journal is in a folder, the drive has to be plugged in to change it.
 - **On your other PCs**, the next time they look at the folder, the book closes up to a **Waiting for your password** page (with a padlock) in place of the journal, to-dos, sticky notes and passwords, so it never looks empty and nothing gets written into a copy that's out of date. Click **type the password** there (or in Settings, which still opens) and everything comes back. Settings also has **keep it on this PC only**, to use that PC's own copy instead. A PC set to ask for the password at start-up takes the new password there. The same happens if you install My Journal on a PC that ran an older copy with a different password.
 
-### Asking for a password
+### Locking it with your password
 
-In **Settings**, on the This Journal page, turn on **Ask for a password**. From then on, My Journal asks for the password every time it starts, including when it starts with Windows. **Quit** on that box closes the app.
+In **Settings**, on the This Journal page, under **Lock it with your password when…**, choose any of these, all of them, or none:
+
+- **My Journal starts**
+- **the book's minimized**
+- **it's closed to the tray**
+- **it's left alone for** never, 5, 10, 15 or 25 minutes
+
+**My Journal starts:** from then on, My Journal asks for the password every time it starts, including when it starts with Windows. **Quit** on that box closes the app.
 
 - **For a journal kept on this PC:** you type your journal's password (or choose one, if it hasn't got one yet). The journal file is then locked with it instead of your Windows account, so not even your own Windows sign-in opens it without the password. **It can't be recovered:** if you forget it, the journal can't be opened.
 - **For a journal kept in a folder:** you type the journal's own password to turn it on, and this PC stops remembering it. Other PCs aren't affected, and each one has its own setting.
 - **To turn it off,** type the password again. The journal then goes back to being locked to your Windows account, and opens without asking.
 
-**…and when you open the book** goes one step further: closing the book (or minimizing it) locks it again, and opening it from the tray asks for the password each time. With this on, the minimize button tucks the book into the tray instead of the taskbar, so it can't be reopened without the password. Turning it on when you haven't set a password yet asks you to choose one first. Turning off **Ask for a password** turns this off too.
+**The book's minimized / it's closed to the tray:** the book locks, and opening it from the tray asks for the password. With **minimized** on, minimizing (with its button or from the taskbar) tucks the book into the tray instead of the taskbar, so it can't be reopened without the password.
+
+**It's left alone for:** when you haven't typed, clicked, scrolled or moved the mouse in My Journal for that long, the book locks itself and goes into the tray. It waits while a question box is open.
+
+These three don't need **My Journal starts**: they use your journal's password, and turning one on when you haven't set a password yet asks you to choose one first.
 
 This only covers the book. Sticky notes stay on your desktop as they are, and **Show all sticky notes** in the tray still works without the password.
 

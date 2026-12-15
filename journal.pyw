@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -375,7 +375,8 @@ class Autostart:
 
 DEFAULT_SETTINGS = {"theme": "classic", "rules": True, "margin": True, "title_page": True, "newest_first": False,
                     "typing_sounds": True, "page_sound": True, "volume": 0.6, "autostart": True, "ask_password": False,
-                    "ask_on_open": False, "time_stamps": True}
+                    "lock_minimize": False, "lock_close": False, "lock_idle": 0, "time_stamps": True}
+LOCK_IDLE_CHOICES = (0, 5, 10, 15, 25)       # minutes left alone before the book locks itself (0: never)
 
 STAMP_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*(?:([ap])\.?\s*m\.?)?\s*$", re.I)
 
@@ -1119,7 +1120,8 @@ def write_file(path, data):
 
 SHARED_NAME = "journal.myjournal"        # the journal's file, in a folder you choose
 OLD_SHARED_NAMES = ("My Journal.myjournal",)     # what earlier builds called it: renamed when found
-LOCAL_KEYS = ("book_pos", "autostart", "seen_tray_hint", "ask_password", "ask_on_open", "autofill_ask")    # settings that belong to each PC, not the journal
+LOCAL_KEYS = ("book_pos", "autostart", "seen_tray_hint", "ask_password", "ask_on_open", "lock_minimize", "lock_close",
+              "lock_idle", "autofill_ask")    # settings that belong to each PC, not the journal
 
 
 class Conflict(Exception):
@@ -4037,7 +4039,7 @@ class SettingsContent(Content):
 
 
 class AboutContent(Content):
-    SWITCHES = ("ask_password", "ask_on_open")
+    SWITCHES = ("ask_password", "lock_minimize", "lock_close")
 
     def setup(self):
         self.knob = {k: 1.0 if self.app.settings.get(k) else 0.0 for k in self.SWITCHES}
@@ -4098,10 +4100,11 @@ class AboutContent(Content):
         else:
             out.append(("links", [(("place", "folder"), "keep it in a folder", app.choose_folder)]))
         out += [("text", "", f.hand, T.ink),
-                ("switch", "Ask for a password", f.hand, T.ink, "ask_password"),
-                ("text", "every time My Journal starts", f.hand_small, T.pencil),
-                ("switch", "…and when you open the book", f.hand, T.ink, "ask_on_open"),
-                ("text", "from the tray, after it's closed or minimized", f.hand_small, T.pencil)]
+                ("text", "Lock it with your password when…", f.hand, T.ink),
+                ("switch", "My Journal starts", f.hand, T.ink, "ask_password"),
+                ("switch", "the book's minimized", f.hand, T.ink, "lock_minimize"),
+                ("switch", "it's closed to the tray", f.hand, T.ink, "lock_close"),
+                ("idle", "it's left alone for", f.hand, T.ink)]
         if app.journal_pw():
             out.append(("links", [(("pw", "change"), "change your journal's password", app.change_password)]))
         out += [
@@ -4117,8 +4120,11 @@ class AboutContent(Content):
         out = []
         for k, row in enumerate(self.rows()):
             if row[0] == "switch":
-                out.append((QRectF(pg.x0, pg.row_top(k) + 2, pg.x1 - pg.x0, pg.L * 2), ("switch", row[4]),
+                out.append((QRectF(pg.x0, pg.row_top(k) + 2, pg.x1 - pg.x0, pg.L), ("switch", row[4]),
                             lambda key=row[4]: self.flip(key)))
+            if row[0] == "idle":
+                for r, m in self.idle_choices(k):
+                    out.append((r, ("idle", m), lambda m=m: self.app.set_lock_idle(m)))
             if row[0] != "links":
                 continue
             x, y = pg.x0, pg.baseline(k) - fm.ascent()
@@ -4128,6 +4134,39 @@ class AboutContent(Content):
                 x += w + 36
         return out
 
+    def idle_choices(self, k):
+        """Where "never  5  10  15  25 min" sit on row k, right-aligned: [(rect, minutes)]."""
+        pg, fm = self.page, QFontMetricsF(self.f.hand)
+        labels = [("never" if m == 0 else str(m) + (" min" if m == LOCK_IDLE_CHOICES[-1] else ""), m)
+                  for m in LOCK_IDLE_CHOICES]
+        gap = 16
+        x = pg.x1 - 2 - sum(fm.horizontalAdvance(t) for t, _ in labels) - gap * (len(labels) - 1)
+        out = []
+        for t, m in labels:
+            w = fm.horizontalAdvance(t)
+            out.append((QRectF(x - 4, pg.baseline(k) - fm.ascent() - 2, w + 8, fm.height() + 4), m))
+            x += w + gap
+        return out
+
+    def paint_idle(self, p, k):
+        pg, T, f = self.page, self.T, self.f
+        fm = QFontMetricsF(f.hand)
+        chosen = self.app.settings.get("lock_idle") or 0
+        p.setFont(f.hand)
+        for r, m in self.idle_choices(k):
+            t = "never" if m == 0 else str(m) + (" min" if m == LOCK_IDLE_CHOICES[-1] else "")
+            p.setPen(shade(T.red, .75) if self.hover == ("idle", m) else T.red if m != chosen else T.ink)
+            p.drawText(QPointF(r.left() + 4, pg.baseline(k)), t)
+            if m == chosen:                          # the choice, ringed in red ink like "today"
+                num = fm.horizontalAdvance(t.replace(" min", ""))
+                ring = QRectF(r.left() + 4 - 7, pg.baseline(k) - fm.ascent() * .78 - 3, num + 14, fm.ascent() * .78 + 9)
+                p.save()
+                p.setPen(QPen(T.red, 1.5))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.translate(ring.center()); p.rotate(-4); p.translate(-ring.center())
+                p.drawEllipse(ring)
+                p.restore()
+
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
         pg.paint_header(p, "This Journal", "a few numbers")
@@ -4135,7 +4174,9 @@ class AboutContent(Content):
         for k, row in enumerate(self.rows()):
             if row[0] == "switch":
                 paint_switch(p, T, QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24), self.knob[row[4]])
-            if row[0] in ("text", "switch"):
+            if row[0] == "idle":
+                self.paint_idle(p, k)
+            if row[0] in ("text", "switch", "idle"):
                 _, text, font, color = row[:4]
                 p.setFont(font)
                 p.setPen(color)
@@ -4545,7 +4586,7 @@ class BookWindow(QWidget):
         self.shop_note = ShoppingNote(self)
         self.wheel_sum, self.wheel_at, self.wheel_pending = 0, 0.0, 0   # the scroll wheel, turning pages
         self.wheel_log = []                             # (when the last few notches came, for its speed)
-        self.wheel_stopped = 0                          # (a flick's direction, once it's stopped at today)
+        self.wheel_stopped = None                       # (a flick stopped at today: its direction, and until when)
         for key, step in (("PgUp", -1), ("PgDown", 1)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
@@ -5208,6 +5249,15 @@ class BookWindow(QWidget):
         e.ignore()
         self.app.on_close()
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self.app.locks("minimize"):
+            QTimer.singleShot(0, self.locked_minimize)       # minimized from the taskbar: locks, as the button does
+
+    def locked_minimize(self):
+        if self.isMinimized() and self.isVisible() and self.app.locks("minimize"):
+            self.app.tuck_away(True)
+
     # -- pages
     def content_for(self, page):
         mode = self.mode
@@ -5273,8 +5323,6 @@ class BookWindow(QWidget):
         gap = now - self.wheel_at
         if gap > .4:
             self.wheel_sum = 0
-        if gap > .3:
-            self.wheel_stopped = 0                  # (a new scroll, not the end of the last flick)
         self.wheel_at = now
         self.wheel_sum += e.angleDelta().y()
         notches = int(self.wheel_sum / 120)
@@ -5282,14 +5330,14 @@ class BookWindow(QWidget):
             return
         self.wheel_sum -= notches * 120
         d = -1 if notches > 0 else 1                               # (down: forwards)
-        if d == self.wheel_stopped:
-            return                                  # the rest of a flick that's stopped at today
+        if self.wheel_stopped and d == self.wheel_stopped[0] and now < self.wheel_stopped[1]:
+            return                                  # (a moment's pause at today, after a flick stops there)
         if self.wheel_pending and (self.wheel_pending > 0) != (d > 0):
             self.wheel_pending, self.wheel_log = 0, []
             return                                  # the other way during a flick: just stop it
         self.wheel_log = [(t, k) for t, k in self.wheel_log if now - t < .3] + [(now, abs(notches))]
         rate = sum(k for _, k in self.wheel_log) / .3              # notches a second, just now
-        accel = 1 if rate < 7 else 2 if rate < 14 else 4 if rate < 24 else 6
+        accel = 1 if rate < 13 else 2 if rate < 22 else 3 if rate < 32 else 4
         self.wheel_pending = max(-300, min(300, self.wheel_pending + d * abs(notches) * accel))
         if not self.flipping:
             self.wheel_next()
@@ -5297,14 +5345,14 @@ class BookWindow(QWidget):
     def wheel_next(self):
         """Turn towards where the wheel's taken you, then carry on if there's further to go: the further it
         is, the more spreads at a time and the quicker each turn, so even a long flick lands in a second
-        or two. A flick forwards stops at today, rather than running on into the empty days ahead."""
+        or two. A flick forwards from the past stops at today; scroll on and it carries on into the days ahead."""
         n = self.wheel_pending
         if not n or self.mode != "journal":
             self.wheel_pending = 0
             return
         d = 1 if n > 0 else -1
         a = abs(n)
-        k = 1 if a < 3 else max(2, min(50, round(a / 3)))       # spreads to turn at once
+        k = 1 if a < 3 else min(3, max(2, round(a / 4)))        # spreads at once (never so many it looks like a jump)
         if d < 0:
             k = min(k, (self.spread - self.base()) // 2)
             if k <= 0:                              # already at the front of the book
@@ -5312,17 +5360,15 @@ class BookWindow(QWidget):
                 return
         elif not self.newest_first():
             today = self.today_spread()
-            if self.spread < today:
+            if self.spread < today:                 # (past today it runs on, just as it does going back)
                 k = min(k, (today - self.spread) // 2)
                 if self.spread + 2 * k >= today and a > k:
-                    n, self.wheel_stopped = d * k, d   # (and that's where a flick stops)
-            else:
-                k, n = 1, d                         # past today: a notch at a time
+                    n, self.wheel_stopped = d * k, (d, time.monotonic() + .45)   # (that's where a flick stops)
         self.wheel_pending = n - d * k
 
         def change():
             self.spread += 2 * d * k
-        self.flip(d, change, after=self.wheel_next, duration=450 if a == 1 else max(140, 320 - 14 * a))
+        self.flip(d, change, after=self.wheel_next, duration=480 if a == 1 else max(125, 340 - 10 * a))
 
     def wheelEvent(self, e):
         self.wheel_turn(e)                          # (over the leather round the pages too)
@@ -7086,6 +7132,21 @@ class NameBox(PasswordBox):
         box.fields[0].selectAll()
         return box.values[0].strip() if box.exec() == QDialog.DialogCode.Accepted else None
 
+class IdleWatch(QObject):
+    """Notes when you last typed, clicked, scrolled or moved the mouse anywhere in the app (for the idle lock)."""
+    INPUT = {QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Wheel,
+             QEvent.Type.TouchBegin}
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+
+    def eventFilter(self, obj, e):
+        if e.type() in self.INPUT:
+            self.app.last_input = time.monotonic()
+        return False
+
+
 class Sounds(QObject):
     """Key sounds for typing anywhere in the app, and the swish of a turning page."""
     COPIES = 3            # the same sound can overlap itself when you type fast
@@ -7156,24 +7217,101 @@ class Sounds(QObject):
 
 # ---------------------------------------------------------------- the app
 def make_icon(size=64, image=False):
-    pm = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied) if image else QPixmap(size, size)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
+    """The app icon: a rustic leather journal, stitched, with a strap closed by a brass stud, its pages showing
+    at the edge and a red ribbon at its foot. Drawn at the size asked for, so it stays sharp at any size."""
+    img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
     p.setRenderHints(AA)
     p.scale(size / 64, size / 64)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#5b2f22"))
-    p.drawRoundedRect(QRectF(6, 4, 52, 56), 7, 7)
-    p.setBrush(QColor("#fbf6e9"))
-    p.drawRoundedRect(QRectF(12, 9, 42, 46), 3, 3)
-    p.setPen(QPen(QColor("#b9cbe0"), 2))
-    for y in (22, 30, 38, 46):
-        p.drawLine(18, y, 48, y)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#9b1d2a"))
-    p.drawPolygon(QPolygonF([QPointF(40, 4), QPointF(47, 4), QPointF(47, 24), QPointF(43.5, 20), QPointF(40, 24)]))
+    fine = size >= 40                       # stitching, grain and tooling only where they can be seen
+    hair = 64 / size                        # one device pixel, in icon units
+    ink = QColor("#2b160c")
+
+    # the pages, peeking out at the fore-edge and the foot
+    pages = QRectF(10, 6.5, 48.5, 52)
+    g = QLinearGradient(0, 6, 0, 59)
+    g.setColorAt(0, QColor("#f6ecd2")); g.setColorAt(1, QColor("#dcc79c"))
+    p.setPen(QPen(ink, max(1.0, hair)))
+    p.setBrush(g)
+    p.drawRoundedRect(pages, 3, 3)
+    if fine:
+        p.setPen(QPen(QColor(150, 115, 70, 150), hair * .8))
+        for i in range(9):
+            y = 10 + i * 5.2
+            p.drawLine(QPointF(53.6, y), QPointF(57.8, y))
+
+    # the red ribbon, hanging from the foot
+    p.setPen(QPen(QColor("#4a0d12"), max(.8, hair * .9)))
+    p.setBrush(QColor("#b0202c"))
+    p.drawPolygon(QPolygonF([QPointF(21, 52), QPointF(27, 52), QPointF(27, 63.2), QPointF(24, 60.4), QPointF(21, 63.2)]))
+
+    # the cover: chestnut leather, lit from the top left
+    cover = QRectF(4, 4, 49.5, 52.5)
+    path = QPainterPath(); path.addRoundedRect(cover, 4.5, 4.5)
+    g = QRadialGradient(QPointF(24, 18), 46)
+    g.setColorAt(0, QColor("#b06a3b")); g.setColorAt(.55, QColor("#8a4a26")); g.setColorAt(1, QColor("#5a2b14"))
+    p.setPen(QPen(ink, max(1.1, hair * 1.1)))
+    p.setBrush(g)
+    p.drawPath(path)
+    p.save(); p.setClipPath(path)
+    if fine:                                 # the leather's grain: a scatter of tiny dark and light flecks
+        rnd = random.Random(7)
+        p.setPen(Qt.PenStyle.NoPen)
+        for _ in range(900):
+            x, y = rnd.uniform(4, 54), rnd.uniform(4, 57)
+            dark = rnd.random() < .6
+            p.setBrush(QColor(40, 18, 6, rnd.randint(18, 45)) if dark else QColor(255, 220, 170, rnd.randint(10, 26)))
+            r = rnd.uniform(.25, .7)
+            p.drawEllipse(QPointF(x, y), r, r * rnd.uniform(.5, 1))
+        # scuffs: worn, lighter patches at the corners and edges
+        for cx, cy, rr in ((50, 7, 7), (50, 54, 8), (16, 55, 6), (30, 5, 6)):
+            gg = QRadialGradient(QPointF(cx, cy), rr)
+            gg.setColorAt(0, QColor(220, 160, 105, 60)); gg.setColorAt(1, QColor(220, 160, 105, 0))
+            p.setBrush(gg); p.drawEllipse(QPointF(cx, cy), rr, rr)
+
+    # the spine, rounded, with two raised bands
+    g = QLinearGradient(4, 0, 13, 0)
+    g.setColorAt(0, QColor("#3e1d0d")); g.setColorAt(.45, QColor("#7a3f1f")); g.setColorAt(1, QColor("#4a2310"))
+    p.setPen(Qt.PenStyle.NoPen); p.setBrush(g)
+    p.drawRect(QRectF(4, 4, 9, 52.5))
+    p.setPen(QPen(QColor(25, 10, 3, 170), max(.9, hair)))
+    p.drawLine(QPointF(13, 4), QPointF(13, 56.5))           # the hinge
+    for y in (13, 47):
+        p.setPen(QPen(QColor(30, 12, 4, 200), 1.6 if fine else 1.4)); p.drawLine(QPointF(4, y + 1), QPointF(13, y + 1))
+        p.setPen(QPen(QColor(210, 150, 100, 170), 1.2 if fine else 1)); p.drawLine(QPointF(4, y - .4), QPointF(13, y - .4))
+
+    if fine:                                 # saddle stitching round the cover, and a blind-tooled frame
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(35, 15, 5, 120), 1.6, Qt.PenStyle.SolidLine))
+        p.drawRoundedRect(QRectF(17.5, 9.6, 31.5, 42.4), 2.5, 2.5)
+        st = QPen(QColor("#ecca8e"), 1.15, Qt.PenStyle.CustomDashLine)
+        st.setDashPattern([2.2, 1.6]); st.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(st)
+        p.drawRoundedRect(QRectF(16.6, 8.2, 33.6, 45.2), 3, 3)
+        p.setPen(QPen(QColor(40, 16, 5, 110), 1.1))
+        p.drawRoundedRect(QRectF(21, 13.5, 23, 31), 1.5, 1.5)
+        p.setPen(QPen(QColor(230, 170, 120, 55), .8))
+        p.drawRoundedRect(QRectF(21.6, 14.1, 23, 31), 1.5, 1.5)
+    p.restore()
+
+    # a wrap-around strap, closed with a brass stud
+    sp = QPainterPath()
+    sp.addRoundedRect(QRectF(36, 27, 25.5, 9.5), 4.75, 4.75)
+    g = QLinearGradient(0, 27, 0, 36.5)
+    g.setColorAt(0, QColor("#7a3c1c")); g.setColorAt(1, QColor("#4a220f"))
+    p.setPen(QPen(ink, max(1.0, hair))); p.setBrush(g)
+    p.drawPath(sp)
+    if fine:
+        st = QPen(QColor("#ddb97c"), .9, Qt.PenStyle.CustomDashLine); st.setDashPattern([2, 1.6])
+        p.setPen(st); p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawLine(QPointF(46, 29.2), QPointF(58.5, 29.2)); p.drawLine(QPointF(46, 34.3), QPointF(58.5, 34.3))
+    g = QRadialGradient(QPointF(40, 30.4), 5)
+    g.setColorAt(0, QColor("#fff0b0")); g.setColorAt(.45, QColor("#d9a83e")); g.setColorAt(1, QColor("#7d5414"))
+    p.setPen(QPen(QColor("#3c2606"), max(.9, hair))); p.setBrush(g)
+    p.drawEllipse(QPointF(41, 31.75), 3.9, 3.9)
     p.end()
-    return pm if image else QIcon(pm)
+    return img if image else QIcon(QPixmap.fromImage(img))
 
 
 class App:
@@ -7197,8 +7335,13 @@ class App:
                 raise SystemExit(0)
             self.T = Theme(self.settings["theme"])
         self.settings["ask_password"] = bool(self.store.pw_key)
-        if not self.store.pw_key:
-            self.settings["ask_on_open"] = False
+        if self.settings.pop("ask_on_open", False):  # (earlier builds: one switch for both closing and minimizing)
+            self.settings["lock_minimize"] = self.settings["lock_close"] = True
+        if self.settings.get("lock_idle") not in LOCK_IDLE_CHOICES:
+            self.settings["lock_idle"] = 0
+        if not self.journal_pw():                    # the locks open with your journal's password: none, no locks
+            self.settings["lock_minimize"] = self.settings["lock_close"] = False
+            self.settings["lock_idle"] = 0
         self.book_locked = False                     # asks for the password before the book opens again
         self.vault = None                            # Passwords, while unlocked: {key, salt, entries}
         self.copied = None                           # what we put on the clipboard, to clear it again
@@ -7216,7 +7359,14 @@ class App:
         if not (startup and self.tray):              # at sign-in, the book waits in the tray
             self.book.show()
         else:
-            self.book_locked = self.locks_on_open()
+            self.book_locked = self.locks("close")  # (waiting in the tray, as if it had been closed)
+        self.last_input = time.monotonic()           # when you last typed, clicked or moved the mouse in the app
+        self.idle_watch = IdleWatch(self)
+        qapp.installEventFilter(self.idle_watch)
+        self.idle_timer = QTimer()
+        self.idle_timer.setInterval(5000)
+        self.idle_timer.timeout.connect(self.check_idle)
+        self.idle_timer.start()
         Autostart.apply(self.settings.get("autostart", True))   # keep the entry pointing at this copy
         for note in self.store.notes:
             if note.get("visible"):
@@ -7273,11 +7423,11 @@ class App:
     def toggle_setting(self, key):
         if key == "ask_password":
             return self.set_ask_password(not self.store.pw_key)
-        if key == "ask_on_open":
-            on = not self.settings.get("ask_on_open")
-            if on and not self.store.pw_key and not self.set_ask_password(True):
+        if key in ("lock_minimize", "lock_close"):
+            on = not self.settings.get(key)
+            if on and not self.ensure_journal_pw():
                 return False                         # it needs a password: that was cancelled
-            self.settings["ask_on_open"] = on
+            self.settings[key] = on
             self.schedule_save()
             return on
         self.settings[key] = not self.settings.get(key)
@@ -7439,6 +7589,23 @@ class App:
         self.book.render_spread()
         self.save_now()
 
+    def ensure_journal_pw(self):
+        """The locks open with your journal's password: if it hasn't got one yet, choose one. False if cancelled."""
+        return bool(self.journal_pw()) or self.ask_journal_pw(
+            "Lock your journal?", "When it's locked, My Journal asks for your journal's password before the book "
+            "opens again.", "Turn on") is not None
+
+    def set_lock_idle(self, minutes):
+        if minutes == self.settings.get("lock_idle"):
+            return
+        if minutes and not self.ensure_journal_pw():
+            return
+        self.settings["lock_idle"] = minutes
+        self.last_input = time.monotonic()
+        self.schedule_save()
+        self.book.left.update()
+        self.book.right.update()
+
     def set_ask_password(self, on):
         st = self.store
         self.save_now()
@@ -7469,8 +7636,7 @@ class App:
                     self.remember_journal_pw(st.pw_salt, st.pw_key)     # still your journal's password
                 if st.place:
                     st.place.set(st.place.folder, st.place.key, st.place.salt, remember=True)
-                st.pw_key = st.pw_salt = None
-                self.settings["ask_on_open"] = False
+                st.pw_key = st.pw_salt = None           # (the other locks stay: they use the password kept above)
         self.settings["ask_password"] = bool(st.pw_key)
         self.save_now()
         return self.settings["ask_password"]
@@ -8167,8 +8333,24 @@ class App:
             self.show_main()
 
     # -- windows
-    def locks_on_open(self):
-        return bool(self.tray and self.store.pw_key and self.settings.get("ask_on_open"))
+    def locks(self, when):
+        """Whether the book locks when it's "close"d to the tray or "minimize"d (it needs the tray, to wait in,
+        and a password to open it with)."""
+        return bool(self.tray and self.settings.get("lock_" + when) and self.journal_pw())
+
+    def check_idle(self):
+        """Left alone long enough: the book locks itself, into the tray if it's open."""
+        mins = self.settings.get("lock_idle") or 0
+        if not mins or self.book_locked or self.asking or not self.tray or not self.journal_pw():
+            return
+        if QApplication.activeModalWidget():         # a box is waiting for an answer: not while that's open
+            return
+        if time.monotonic() - self.last_input < mins * 60:
+            return
+        if self.book.isVisible():
+            self.tuck_away(True)
+        else:
+            self.book_locked = True                  # already in the tray: it opens with the password now
 
     def show_main(self):
         if self.book_locked and not self.book.isVisible():
@@ -8181,7 +8363,7 @@ class App:
             self.asking = True
             try:
                 ok = PasswordBox.get(self, None, "Open your journal", "Type your password to open it.", ["password"],
-                                     lambda v: None if self.store.password_matches(v[0]) else
+                                     lambda v: None if self.is_journal_pw(v[0]) else
                                      "That password doesn't open your journal.", yes="Open")
             finally:
                 self.asking = False
@@ -8204,19 +8386,23 @@ class App:
         if self.tray is None:                       # no tray: the old way, close once nothing's open
             if not self.sticky:
                 return self.quit()
-        elif not self.settings.get("seen_tray_hint"):
+        self.tuck_away(self.locks("close"))
+
+    def tuck_away(self, lock):
+        """The book goes into the tray; locked, it asks for the password before it opens again."""
+        if self.tray is not None and not self.settings.get("seen_tray_hint"):
             self.settings["seen_tray_hint"] = True
             self.tray.showMessage("My Journal is still running",
                                   "It's in the system tray. Click the icon to open your journal, or right-click "
                                   "it to show or hide your sticky notes or to quit.", self.icon, 6000)
         self.save_now()
         self.book.hide()
-        self.book_locked = self.locks_on_open()
+        self.book_locked = lock
         self.vault_lock()                            # closing the book locks Passwords (minimizing doesn't)
 
     def minimize_book(self):
-        if self.locks_on_open():
-            self.on_close()                          # into the tray, locked, instead of the taskbar
+        if self.locks("minimize"):
+            self.tuck_away(True)                     # into the tray, locked, instead of the taskbar
         else:
             self.book.showMinimized()
 
