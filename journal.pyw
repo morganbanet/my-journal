@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 FROZEN = getattr(sys, "frozen", False)                # running from the installed app, not the script
 RES_DIR = getattr(sys, "_MEIPASS", APP_DIR)           # where the sounds are packed
