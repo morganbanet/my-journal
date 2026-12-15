@@ -1917,7 +1917,7 @@ def paint_checkbox(p, T, rect, checked, seed):
 
 
 def paint_order_link(p, content, r, text):
-    """The To-Do list's order, at the top of the page: click it to turn the lists the other way up."""
+    """The Done list's order, at the top of the page: click it to turn the list the other way up."""
     T, f = content.T, content.f
     ink = shade(T.red, .75) if content.hover == ("order", None) else qc(T.red, 200)
     p.setPen(QPen(ink, 1.3))
@@ -1954,14 +1954,12 @@ class TodoContent(Content):
         self.tx = pg.x0 + self.b + 14
         self.tw = pg.x1 - self.tx - 24
         app.store.todos[:] = [t for t in app.store.todos if t["text"].strip()]
-        newest = app.settings.get("todo_newest_first", False)
-        todo = [t for t in app.store.todos if not t["done"]]
-        self.rows, k = [], 1 if newest else 0            # newest first: you add at the top, above the rest
-        for t in (reversed(todo) if newest else todo):
+        self.rows, k = [], 0
+        for t in [t for t in app.store.todos if not t["done"]]:
             lines = wrap_text(self.fm, t["text"], self.tw)
             self.rows.append((t, k, lines))
             k += len(lines)
-        self.new_k = 0 if newest else k
+        self.new_k = k
         self.editing = None
         self.entry = PaperLineEdit(pg, app, book.new_task_draft, "add a task…")
         self.entry.textChanged.connect(lambda s: setattr(book, "new_task_draft", s))
@@ -1992,15 +1990,7 @@ class TodoContent(Content):
                         lambda t=t: self.book.toggle_todo(t)))
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]),
                         lambda t=t: self.book.delete_todo(t)))
-        out.append((self.order_rect(), ("order", None), self.book.flip_todo_order))
         return out
-
-    def order_rect(self):
-        w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.order_text()) + 20
-        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
-
-    def order_text(self):
-        return "newest at the top" if self.app.settings.get("todo_newest_first") else "oldest at the top"
 
     def context(self, e):
         key, _ = self.hit(e.position())
@@ -2011,7 +2001,6 @@ class TodoContent(Content):
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
         pg.paint_header(p, "To-Do", "little things to get done", self.scroll)
-        paint_order_link(p, self, self.order_rect(), self.order_text())
         pg.draw_rules(p, self.scroll)
         hover_id = self.hover[1] if self.hover else None
         for t, k, lines in self.rows:
@@ -2081,6 +2070,13 @@ class DoneContent(Content):
             ed, k = self.editing[1], self.editing[2]
             ed.place(self.tx, self.page.baseline(k) - self.scroll, self.tw)
 
+    def order_rect(self):
+        w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.order_text()) + 20
+        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+
+    def order_text(self):
+        return "newest at the top" if self.app.settings.get("todo_newest_first") else "oldest at the top"
+
     def start_edit(self, t, k):
         """Change a crossed-off task's words, where it is."""
         state = {"done": False}
@@ -2128,6 +2124,8 @@ class DoneContent(Content):
             out.append((QRectF(pg.x0 - 5, pg.baseline(k) - self.b - 4 - self.scroll, self.b + 10, self.b + 10),
                         ("box", t["id"]), lambda t=t: self.book.toggle_todo(t)))
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]), lambda t=t: self.book.delete_todo(t)))
+        if len(self.rows) > 1:
+            out.append((self.order_rect(), ("order", None), self.book.flip_todo_order))
         if self.rows:
             fm = QFontMetricsF(self.f.hand_small)
             y = pg.baseline(self.end_k + 1) - self.scroll
@@ -2138,6 +2136,8 @@ class DoneContent(Content):
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
         pg.paint_header(p, "Done", "crossed off", self.scroll)
+        if len(self.rows) > 1:
+            paint_order_link(p, self, self.order_rect(), self.order_text())
         pg.draw_rules(p, self.scroll)
         hover_id = self.hover[1] if self.hover else None
         asc = self.fm.ascent()
@@ -4064,7 +4064,7 @@ class BookWindow(QWidget):
         self.todos_changed()
 
     def flip_todo_order(self):
-        """Newest tasks at the top of both lists, or the oldest (as written)."""
+        """The Done page: what you finished most recently at the top, or the oldest."""
         st = self.app.settings
         st["todo_newest_first"] = not st.get("todo_newest_first", False)
         self.todos_changed()
