@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -2883,7 +2883,7 @@ class TodoContent(Content):
             if keep and ed.text().strip():
                 t["text"] = ed.text().strip()
                 self.app.schedule_save()
-            QTimer.singleShot(0, self.book.render_spread)
+            QTimer.singleShot(0, lambda: self.book.render_spread(keep_scroll=True))   # (staying scrolled where it was)
 
         ed = PaperLineEdit(self.page, self.app, t["text"], on_escape=lambda: finish(False))
         ed.editingFinished.connect(finish)
@@ -2960,7 +2960,7 @@ class DoneContent(Content):
             if keep and ed.text().strip():
                 t["text"] = ed.text().strip()
                 self.app.schedule_save()
-            QTimer.singleShot(0, self.book.render_spread)
+            QTimer.singleShot(0, lambda: self.book.render_spread(keep_scroll=True))   # (staying scrolled where it was)
 
         ed = PaperLineEdit(self.page, self.app, t["text"], on_escape=lambda: finish(False))
         ed.editingFinished.connect(finish)
@@ -6656,7 +6656,7 @@ class ShoppingNote(NotePaper, QWidget):
         def finish(keep=True):
             if self.editing and self.editing[1] is ed:
                 self.end_edit(keep)
-                QTimer.singleShot(0, self.book.render_spread)
+                QTimer.singleShot(0, lambda: self.book.render_spread(keep_scroll=True))   # (staying scrolled where it was)
 
         ed = PaperLineEdit(self, self.app, t["text"], on_escape=lambda: finish(False))
         ed.editingFinished.connect(finish)
