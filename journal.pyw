@@ -6851,7 +6851,7 @@ class Sounds(QObject):
             self.last = now
         free = [fx for fx in pool if not fx.isPlaying()] or pool
         fx = random.choice(free)
-        loud = {"page": .55, "pop": .7, "slip": .36, "scribble": random.uniform(.4, .48)}.get(kind) or random.uniform(.6, .8)
+        loud = {"page": .55, "pop": .7, "slip": .36, "scribble": random.uniform(.27, .32)}.get(kind) or random.uniform(.6, .8)
         st = self.app.settings
         if kind in ("page", "slip"):
             vol = volume_of(st, "page_volume")
