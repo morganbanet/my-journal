@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.10"
+APP_VERSION = "1.2.11"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -3488,6 +3488,72 @@ class ShopArchiveContent(Content):
         p.restore()
 
 
+def secret_mime(text):
+    """Clipboard contents for a password: kept out of clipboard history (Win+V), off other devices, and
+    skipped by Linux clipboard managers."""
+    md = QMimeData()
+    md.setText(text)
+    for fmt, val in (("ExcludeClipboardContentFromMonitorProcessing", b"\0"),
+                     ("CanIncludeInClipboardHistory", b"\0\0\0\0"),
+                     ("CanUploadToCloudClipboard", b"\0\0\0\0")):
+        md.setData(f'application/x-qt-windows-mime;value="{fmt}"', QByteArray(val))
+    md.setData("x-kde-passwordManagerHint", QByteArray(b"secret"))
+    return md
+
+
+class SecretView(QTextEdit):
+    """The password maker's password: plain to read, and you can drag across it to pick out a part. Copying
+    a part (Ctrl+C) is like any password copy: kept out of clipboard history, and cleared after 30 seconds."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.setReadOnly(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)          # (the box keeps the keys: arrows, Enter, Esc)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.setFrameStyle(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setAcceptDrops(False)
+        self.viewport().setAutoFillBackground(False)
+        self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        self.document().setDocumentMargin(0)
+        self.base = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self.base.setPointSizeF(11)
+        self.retheme()
+
+    def retheme(self):
+        T = self.app.T
+        pal = self.palette()
+        for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+            pal.setColor(group, QPalette.ColorRole.Text, QColor(T.ink))
+            pal.setColor(group, QPalette.ColorRole.Highlight, mix(QColor(T.red), QColor(T.paper_light), .62))
+            pal.setColor(group, QPalette.ColorRole.HighlightedText, QColor(T.ink))
+        self.setPalette(pal)
+        self.setStyleSheet("QTextEdit { background: transparent; }")
+
+    def show_password(self, text, phrase):
+        """Put it up, its letters smaller if need be so all of it shows; a passphrase breaks between words."""
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere if phrase
+                             else QTextOption.WrapMode.WrapAnywhere)
+        font = QFont(self.base)
+        self.document().setDefaultFont(font)
+        self.setPlainText(text)
+        doc = self.document()
+        doc.setTextWidth(self.viewport().width())
+        while font.pointSizeF() > 6.5 and doc.size().height() > self.viewport().height():
+            font.setPointSizeF(font.pointSizeF() - .5)
+            doc.setDefaultFont(font)
+            doc.setTextWidth(self.viewport().width())
+
+    def selected(self):
+        return self.textCursor().selectedText()
+
+    def createMimeDataFromSelection(self):
+        return secret_mime(self.selected())
+
+
 # the kinds of character the password maker can use: (key, what it's called, the characters)
 PW_SETS = (("upper", "A–Z", string.ascii_uppercase),
            ("lower", "a–z", string.ascii_lowercase),
@@ -3500,7 +3566,7 @@ PP_MIN, PP_MAX = 1, 40
 PP_SEPS = (("-", "-"), (" ", "space"), (".", "."), ("_", "_"), ("", "none"))
 PP_CASES = (("lower", "lower"), ("title", "Title"), ("upper", "UPPER"), ("mixed", "mIxEd"))
 PW_DEFAULT = {"kind": "password", "length": 20, "upper": True, "lower": True, "digits": True, "symbols": True,
-              "extended": False, "words": 6, "sep": "-", "case": "lower", "number": False}
+              "extended": False, "words": 2, "sep": " ", "case": "title"}
 _WORDS = []
 
 
@@ -3521,7 +3587,7 @@ def password_options(raw=None):
             out[key] = max(lo, min(hi, int(raw.get(key, out[key]))))
         except (TypeError, ValueError, OverflowError):
             pass
-    for key in [k for k, _, _ in PW_SETS] + ["number"]:
+    for key in [k for k, _, _ in PW_SETS]:
         if key in raw:
             out[key] = bool(raw[key])
     if raw.get("kind") in ("password", "passphrase"):
@@ -3539,7 +3605,7 @@ def make_secret(opts):
     """A new password or passphrase, as the password maker's choices say."""
     o = password_options(opts)
     if o["kind"] == "passphrase":
-        return make_passphrase(o["words"], o["sep"], o["case"], o["number"])
+        return make_passphrase(o["words"], o["sep"], o["case"])
     return make_password(o["length"], o["upper"], o["lower"], o["digits"], o["symbols"], o["extended"])
 
 
@@ -3548,7 +3614,7 @@ def secret_bits(opts):
     o = password_options(opts)
     if o["kind"] == "passphrase":
         words = passphrase_words()
-        bits = o["words"] * math.log2(len(words)) + (math.log2(10 * o["words"]) if o["number"] else 0)
+        bits = o["words"] * math.log2(len(words))
         if o["case"] == "mixed":                      # each letter upper or lower: a bit a letter
             bits += o["words"] * sum(len(w) - w.count("-") for w in words) / len(words)
         return bits
@@ -3556,7 +3622,7 @@ def secret_bits(opts):
     return o["length"] * math.log2(pool)
 
 
-def make_passphrase(words=6, sep="-", case="lower", number=False):
+def make_passphrase(words=6, sep="-", case="lower"):
     """Words picked at random from the EFF's list, e.g. "tidy-cradle-gnarly-ozone-mosaic-thread", in lower
     case, Title Case, UPPER CASE or mIxEd case (each letter upper or lower at random)."""
     rnd = secrets.SystemRandom()
@@ -3567,9 +3633,6 @@ def make_passphrase(words=6, sep="-", case="lower", number=False):
         pick = [w.upper() for w in pick]
     elif case == "mixed":
         pick = ["".join(c.upper() if rnd.random() < .5 else c for c in w) for w in pick]
-    if number:                                       # a digit on the end of one of them
-        i = rnd.randrange(len(pick))
-        pick[i] += str(rnd.randrange(10))
     return sep.join(pick)
 
 
@@ -6950,8 +7013,11 @@ class ShoppingNote(NotePaper, QWidget):
 
 
 class ConfirmBox(NotePaper, QDialog):
-    """A question (or just a message) on a slip of the theme's note paper, with a little pop as it appears."""
+    """A question (or just a message) on a slip of the theme's note paper, with a little pop as it appears.
+    Its buttons press in while held and act when let go; it's moved by its top, where the title is."""
     M, W, PAD = 18, 420, 30
+    pressed = None          # the button being held down
+    room = {}               # a longer label a button must have room for (e.g. "Copied"), so it doesn't change size
 
     def __init__(self, app, parent, title, text, yes, no):
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -7028,7 +7094,7 @@ class ConfirmBox(NotePaper, QDialog):
         fm = QFontMetricsF(f.hand)
         out, x = [], r.right() - 24
         for key in [k for k in ("yes", "no") if k in self.labels]:   # right to left: the risky one at the far end
-            w = fm.horizontalAdvance(self.labels[key]) + 34
+            w = max(fm.horizontalAdvance(t) for t in (self.labels[key], self.room.get(key, ""))) + 34
             out.append((key, QRectF(x - w, r.bottom() - 58, w, 34)))
             x -= w + 12
         return out
@@ -7056,18 +7122,25 @@ class ConfirmBox(NotePaper, QDialog):
         body = QRectF(r.left() + pad, r.top() + 38 + fm.height(), r.width() - 2 * pad, r.height())
         p.drawText(body, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, self.text)
         self.paint_extra(p, r)
+        rad = 8 if T.cafe else 4
         for key, br in self.buttons():
-            hot = self.hover == key
+            hot, down = self.hover == key, self.pressed == key
+            if not down:                            # a little edge under it, as if it stands up off the paper
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(shade(T.red, .5) if key == "yes" else qc(T.ink, 55))
+                p.drawRoundedRect(br.translated(0, 2), rad, rad)
+            else:                                   # pressed: down onto the paper
+                br = br.translated(0, 2)
             if key == "yes":                        # the destructive one, in the theme's red ink
-                fill = shade(T.red, .88) if hot else T.red
+                fill = shade(T.red, .74) if down else shade(T.red, .88) if hot else T.red
                 p.setPen(QPen(shade(T.red, .7), 1))
                 p.setBrush(fill)
-                p.drawRoundedRect(br, 8 if T.cafe else 4, 8 if T.cafe else 4)
+                p.drawRoundedRect(br, rad, rad)
                 p.setPen(QColor(T.paper_light))
             else:
-                p.setPen(QPen(qc(T.ink, 150 if hot else 90), 1.2))
-                p.setBrush(qc(T.ink, 22) if hot else Qt.BrushStyle.NoBrush)
-                p.drawRoundedRect(br, 8 if T.cafe else 4, 8 if T.cafe else 4)
+                p.setPen(QPen(qc(T.ink, 150 if hot or down else 90), 1.2))
+                p.setBrush(mix(c, T.ink, .16) if down else mix(c, T.ink, .07) if hot else shade(c, 1.04))
+                p.drawRoundedRect(br, rad, rad)
                 p.setPen(T.ink)
             if self.focus_key == key:               # which answer Enter picks
                 pen = QPen(qc(T.ink, 120), 1)
@@ -7093,19 +7166,51 @@ class ConfirmBox(NotePaper, QDialog):
         self.hover = None
         self.update()
 
-    def mousePressEvent(self, e):
-        key = self.button_at(e.position())
+    def press_button(self, key):
+        """A button let go of (or Enter): what it does."""
         if key == "yes":
             self.accept()
         elif key == "no":
             self.reject()
-        elif e.button() == Qt.MouseButton.LeftButton and self.windowHandle():
+
+    def in_top(self, pos):
+        """The strip along the top, with the title: where the box is dragged by."""
+        r = self.paper()
+        return r.top() <= pos.y() < r.top() + self.body_top and r.left() <= pos.x() <= r.right()
+
+    def mousePressEvent(self, e):
+        key = self.button_at(e.position())
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        if key in dict(self.buttons()):
+            self.pressed = key                      # pressed in now; it acts when it's let go of
+            self.update()
+        elif self.in_top(e.position()) and self.windowHandle():
             self.windowHandle().startSystemMove()
+
+    def mouseReleaseEvent(self, e):
+        key, self.pressed = self.pressed, None
+        if key:
+            self.update()
+            if self.button_at(e.position()) == key:   # (let go somewhere else: it's not pressed after all)
+                self.press_button(key)
+
+    def flash(self, key):
+        """A button pressed from the keyboard: it presses in for a moment, then acts."""
+        self.pressed = key
+        self.update()
+
+        def act():
+            if self.pressed == key:
+                self.pressed = None
+                self.update()
+                self.press_button(key)
+        QTimer.singleShot(110, act)
 
     def keyPressEvent(self, e):
         k = e.key()
         if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.accept() if self.focus_key == "yes" else self.reject()
+            self.flash(self.focus_key)
         elif k in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Left, Qt.Key.Key_Right):
             if "yes" in self.labels:
                 self.focus_key = "yes" if self.focus_key == "no" else "no"
@@ -7120,7 +7225,7 @@ class ConfirmBox(NotePaper, QDialog):
 class PasswordMakerBox(ConfirmBox):
     """The password maker: a strong password or passphrase to paste anywhere. A password's length (1 to 128) and
     kinds of character, or a passphrase's number of words and what goes between them, are yours to choose,
-    and kept for next time (and for the extension's maker too)."""
+    and kept for next time."""
     TAB_H, PW_H, INFO_H, LEN_H, OPT_H = 32, 112, 28, 44, 30
 
     def __init__(self, app, parent):
@@ -7128,11 +7233,13 @@ class PasswordMakerBox(ConfirmBox):
                          "Copy it to paste anywhere. It's cleared from the clipboard after 30 seconds.", "Copy", "Close")
         self.opts = app.password_choices()
         self.focus_key = "yes"
-        self.mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        self.mono.setPointSizeF(11)
+        self.room = {"yes": "Copied"}
+        self.setModal(False)                           # the journal stays usable while it's open
         self.dragging = False
         self.password = ""
         self.copies = 0
+        self.view = SecretView(self, app)
+        self.view.setGeometry(self.pw_rect().adjusted(12, 9, -12, -8).toRect())
         self.new_password()
 
     def extra_height(self):
@@ -7143,6 +7250,9 @@ class PasswordMakerBox(ConfirmBox):
 
     def new_password(self):
         self.password = make_secret(self.opts)
+        if hasattr(self, "view"):
+            self.view.show_password(self.password, self.phrase())
+        self.app.keep_password_choices(self.opts)      # (kept as you go, for next time)
         self.update()
 
     # where things go
@@ -7198,7 +7308,6 @@ class PasswordMakerBox(ConfirmBox):
                     cw = fm.horizontalAdvance(label) + 16
                     out.append((f"{kind}:{val}", label, QRectF(cx, top + row * self.OPT_H + 3, cw, self.OPT_H - 6)))
                     cx += cw + 5
-            out.append(("opt:number", "add a number to one word", QRectF(x, top + 2 * self.OPT_H, w, self.OPT_H)))
             return out
         out = []
         for i, (key, label, _) in enumerate(PW_SETS):
@@ -7251,9 +7360,9 @@ class PasswordMakerBox(ConfirmBox):
             self.opts[kind] = val
             self.new_password()
 
-    def copy(self):
-        """Copy it, and stay open (to copy it again, or make another): the button says so for a moment."""
-        self.app.copy_secret(self.password, "Password", tip=False)
+    def copy(self, text=None):
+        """Copy it (or the part picked out), and stay open: the button says so for a moment."""
+        self.app.copy_secret(text or self.password, "Password", tip=False)
         self.copies += 1
         self.labels["yes"] = "Copied"
         self.update()
@@ -7265,14 +7374,18 @@ class PasswordMakerBox(ConfirmBox):
             self.labels["yes"] = "Copy"
             self.update()
 
+    def press_button(self, key):
+        if key == "yes":
+            self.copy()
+        else:
+            super().press_button(key)
+
     def mousePressEvent(self, e):
         key = self.button_at(e.position())
         if key == "track":
             self.dragging = True
             self.count_at(e.position().x())
-        elif key == "yes":
-            self.copy()
-        elif key and key != "no":
+        elif key and key not in ("yes", "no"):
             self.pick(key)
         else:
             super().mousePressEvent(e)
@@ -7290,6 +7403,7 @@ class PasswordMakerBox(ConfirmBox):
 
     def mouseReleaseEvent(self, e):
         self.dragging = False
+        super().mouseReleaseEvent(e)
 
     def wheelEvent(self, e):
         d = e.angleDelta().y()
@@ -7298,8 +7412,8 @@ class PasswordMakerBox(ConfirmBox):
 
     def keyPressEvent(self, e):
         k, n = e.key(), self.opts[self.span()[0]]
-        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.focus_key == "yes":
-            self.copy()
+        if e.matches(QKeySequence.StandardKey.Copy):    # Ctrl+C: the part picked out, or all of it
+            self.copy(self.view.selected())
         elif k in (Qt.Key.Key_Left, Qt.Key.Key_Down, Qt.Key.Key_Minus):
             self.set_count(n - 1)
         elif k in (Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
@@ -7308,25 +7422,6 @@ class PasswordMakerBox(ConfirmBox):
             self.set_count(n + (8 if k == Qt.Key.Key_PageUp else -8))
         else:
             super().keyPressEvent(e)
-
-    def lay_out(self, font, width):
-        """The password in lines: a passphrase breaks between its words, a password anywhere."""
-        layout = QTextLayout(self.password, font)
-        opt = QTextOption()
-        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere if self.phrase()
-                        else QTextOption.WrapMode.WrapAnywhere)
-        layout.setTextOption(opt)
-        layout.beginLayout()
-        y = 0.0
-        while True:
-            line = layout.createLine()
-            if not line.isValid():
-                break
-            line.setLineWidth(width)
-            line.setPosition(QPointF(0, y))
-            y += line.height()
-        layout.endLayout()
-        return layout
 
     @staticmethod
     def strength(bits):
@@ -7350,14 +7445,6 @@ class PasswordMakerBox(ConfirmBox):
         p.setPen(QPen(qc(T.ink, 70), 1))
         p.setBrush(qc(QColor(T.paper_light), 200))
         p.drawRoundedRect(pr, 6, 6)
-        inner = pr.adjusted(12, 9, -12, -8)
-        mono = QFont(self.mono)
-        layout = self.lay_out(mono, inner.width())
-        while mono.pointSizeF() > 6.5 and layout.boundingRect().height() > inner.height():
-            mono.setPointSizeF(mono.pointSizeF() - .5)         # a long one: smaller letters, so it all shows
-            layout = self.lay_out(mono, inner.width())
-        p.setPen(T.ink)
-        layout.draw(p, inner.topLeft())
         nr = self.new_rect()
         p.setFont(f.hand_small)
         bits = secret_bits(self.opts)
@@ -7460,18 +7547,14 @@ class ChoiceBox(ConfirmBox):
         elif key == "no":
             self.reject()
 
-    def mousePressEvent(self, e):
-        key = self.button_at(e.position())
-        if key:
-            self.pick(key)
-        elif e.button() == Qt.MouseButton.LeftButton and self.windowHandle():
-            self.windowHandle().startSystemMove()
+    def press_button(self, key):
+        self.pick(key)
 
     def keyPressEvent(self, e):
         k = e.key()
         order = self.choices + ["no"]
         if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.pick(self.focus_key)
+            self.flash(self.focus_key)
         elif k in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Left, Qt.Key.Key_Right):
             step = -1 if k in (Qt.Key.Key_Backtab, Qt.Key.Key_Left) else 1
             self.focus_key = order[(order.index(self.focus_key) + step) % len(order)]
@@ -7562,15 +7645,15 @@ class PasswordBox(ConfirmBox):
         self.values = values
         self.accept()
 
-    def mousePressEvent(self, e):
-        if self.button_at(e.position()) == "yes":
+    def press_button(self, key):
+        if key == "yes":
             self.try_accept()
         else:
-            super().mousePressEvent(e)
+            super().press_button(key)
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.try_accept()
+            self.flash("yes")
         elif e.key() == Qt.Key.Key_Escape:
             self.reject()
 
@@ -8051,6 +8134,23 @@ class App:
         self.book.retheme()
         for sn in self.sticky.values():
             sn.apply_theme()
+        self.retheme_maker()
+
+    def retheme_maker(self):
+        """The password maker, if it's open, in the new theme: made again where it was, with the same password
+        (its size and fonts come from the theme)."""
+        old = getattr(self, "maker_box", None)
+        if old is None or not old.isVisible():
+            return
+        pos, opts, pw = old.pos(), dict(old.opts), old.password
+        old.reject()
+        self.maker_box = box = PasswordMakerBox(self, self.book)
+        box.opts = opts
+        box.password = pw
+        box.view.show_password(pw, box.phrase())
+        box.finished.connect(lambda _: self.keep_password_choices(box.opts))
+        box.show()
+        box.move(pos)
 
     def toggle_setting(self, key):
         if key == "ask_password":
@@ -8740,7 +8840,7 @@ class App:
         self.book.left.update()
 
     def add_login(self):
-        e = {"id": new_id(), "site": "", "user": "", "password": make_secret(self.password_choices()), "url": "", "notes": "",
+        e = {"id": new_id(), "site": "", "user": "", "password": self.login_password(), "url": "", "notes": "",
              "changed": dt.date.today().isoformat()}
         self.vault["entries"].append(e)
         self.book.vault_sel, self.book.vault_search, self.book.vault_show = e["id"], "", False
@@ -8819,12 +8919,20 @@ class App:
                                             "the website too, or you won't be able to sign in.",
                                             yes="Replace", no="Cancel"):
             return
-        ed.setText(make_secret(self.password_choices()))
+        ed.setText(self.login_password())
         if not self.book.vault_show:
             self.toggle_show_password()
 
     def password_choices(self):
         return password_options(self.settings.get("password_maker"))
+
+    def login_password(self):
+        """A new login's password (and "make a strong one"): always a password, not a passphrase, with the
+        password maker's kinds of character, and never shorter than 12 (20 if the maker's set shorter)."""
+        o = dict(self.password_choices(), kind="password")
+        if o["length"] < 12:
+            o["length"] = 20
+        return make_secret(o)
 
     def keep_password_choices(self, opts):
         opts = password_options(opts)
@@ -8834,24 +8942,28 @@ class App:
         return opts
 
     def copy_strong_password(self):
-        """The password maker: a strong password, its length and kinds of character as you like, to copy."""
-        box = PasswordMakerBox(self, self.book)          # (Copy copies and stays open; Close closes it)
-        box.exec()
-        self.keep_password_choices(box.opts)
+        """The password maker: a strong password or passphrase, its length and kinds of character as you like,
+        to copy. It sits alongside the book (which still works) until it's closed; opening it again brings it up."""
+        box = getattr(self, "maker_box", None)
+        if box is not None and box.isVisible():
+            box.raise_()
+            box.activateWindow()
+            return
+        self.maker_box = box = PasswordMakerBox(self, self.book)
+        box.finished.connect(lambda _: self.keep_password_choices(box.opts))
+        box.show()
+
+    def close_maker(self):
+        box = getattr(self, "maker_box", None)
+        if box is not None and box.isVisible():
+            box.reject()
 
     def copy_secret(self, text, what, tip=True):
         if not text:
             if tip:
                 QToolTip.showText(QCursor.pos(), "Nothing to copy", self.book)
             return
-        md = QMimeData()
-        md.setText(text)
-        for fmt, val in (("ExcludeClipboardContentFromMonitorProcessing", b"\0"),     # keep it out of clipboard
-                         ("CanIncludeInClipboardHistory", b"\0\0\0\0"),            # history (Win+V) and
-                         ("CanUploadToCloudClipboard", b"\0\0\0\0")):              # off other devices
-            md.setData(f'application/x-qt-windows-mime;value="{fmt}"', QByteArray(val))
-        md.setData("x-kde-passwordManagerHint", QByteArray(b"secret"))     # Linux clipboard managers skip it
-        QGuiApplication.clipboard().setMimeData(md)
+        QGuiApplication.clipboard().setMimeData(secret_mime(text))
         self.copied = text
         QTimer.singleShot(30000, lambda: self.clear_copied(text))
         if tip:
@@ -9043,6 +9155,7 @@ class App:
             self.tray.showMessage("My Journal is still running",
                                   "It's in the system tray. Click the icon to open your journal, or right-click "
                                   "it to show or hide your sticky notes or to quit.", self.icon, 6000)
+        self.close_maker()
         self.save_now()
         self.book.hide()
         self.book_locked = lock
@@ -9146,7 +9259,7 @@ class App:
 
     def autofill_settings(self):
         return {"ask": bool(self.settings.get("autofill_ask")), "locked": self.vault is None,
-                "has_logins": bool(self.store.vault), "maker": self.password_choices()}
+                "has_logins": bool(self.store.vault)}
 
     def autofill_set_ask(self, on):
         """Ask for the journal's password before every fill. Turning it off needs the password."""
@@ -9282,10 +9395,8 @@ class App:
 
     def autofill_reply(self, req):
         kind, url = req.get("type"), str(req.get("url") or "")
-        if kind == "generate":               # the extension's password maker: a new one (not kept anywhere)
-            opts = self.keep_password_choices(req.get("options"))
-            return {"password": make_secret(opts), "options": opts, "bits": round(secret_bits(opts))}
-        if kind == "copy-new":               # ...and copying it, like any password: gone from the clipboard in 30 s
+        if kind == "copy-new":               # one from the extension's password maker: copied like any password,
+                                             # gone from the clipboard in 30 s
             pw = str(req.get("password") or "")[:400]
             self.copy_secret(pw, "Password", tip=False)
             return {"copied": bool(pw)}

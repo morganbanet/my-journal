@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "My Journal autofill",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Offers to fill in the logins you keep in the My Journal app.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4vsQoH/wgHrB9ZSQyvT2cppu+0cmHdtzPbKcCHXQfUgS6I5p+YyqW8lEgX0mX8jME+eUzDMhsBivAm1rTY015oBII/asq5eLsv9JoTbL0gw80oQDoHxWC/v4Dbeo0OichH4YpLWJmA8pXr8UyuA+fCu4o/269qUbv1+zfkY8wi+TtZwuuikmNxr689ZJsNsmPUm8dXsRI1rlIe6k5FgXVesx6KQ9OP1hbrJL/NHXHIidXkoQo7/GGI5mChGlDWN3T3REGUHCJjlsH62zlMvciuDVlQNxMmnak7PWM+9qTYa8xsXccL8gLs+iEm80hpoEFq6pJIBDa3zcORIG2Wa8SQIDAQAB",
   "permissions": [
     "nativeMessaging",
     "storage",
-    "activeTab"
+    "activeTab",
+    "clipboardWrite"
   ],
   "background": {
     "service_worker": "background.js"

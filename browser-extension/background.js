@@ -165,9 +165,7 @@ async function handleMenu(msg) {
       if (pass) await askApp({ type: "menu-lock", pass });
       return { locked: true };
     }
-    case "generate":                           // the password maker (works locked: it shows nothing of yours)
-      return askApp({ type: "generate", options: msg.options || {} });
-    case "copy-new":
+    case "copy-new":                           // a password from the maker: My Journal copies it (cleared in 30 s)
       return askApp({ type: "copy-new", password: String(msg.password || "") });
     case "copy":
       return askApp({ type: "copy", id: String(msg.id || ""), what: msg.what === "user" ? "user" : "password",
@@ -187,7 +185,7 @@ async function handleMenu(msg) {
 }
 
 const KINDS = new Set([...TYPES, "chosen", "remember-user", "signed-in", "offer-save", "save", "never", "forget"]);
-const MENU = new Set(["settings", "set-ask", "list", "lock", "copy", "fill-tab"]);
+const MENU = new Set(["settings", "set-ask", "list", "lock", "copy", "copy-new", "fill-tab"]);
 const keepTheme = (r) => {                     // so the menu wears the journal's theme straight away next time
   if (r && r.theme) chrome.storage.local.set({ theme: r.theme });
   return r;

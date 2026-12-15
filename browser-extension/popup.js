@@ -7,7 +7,7 @@ let theme = null;
 let logins = [];
 let askEachFill = false;
 let search = "";
-let maker = null;                              // the password maker's choices, kept by My Journal
+const storage = (globalThis.browser || chrome).storage.local;   // (Firefox: `browser`)
 
 const send = (msg) => new Promise((resolve) => {
   chrome.runtime.sendMessage(msg, (r) => {
@@ -158,21 +158,42 @@ const KINDS = [["upper", "A–Z"], ["lower", "a–z"], ["digits", "0–9"], ["sy
                ["extended", "extended ASCII  é ß ¿"]];
 const CASES = [["lower", "lower"], ["title", "Title"], ["upper", "UPPER"], ["mixed", "mIxEd"]];
 const SEPS = [["-", "-"], [" ", "space"], [".", "."], ["_", "_"], ["", "none"]];
-const DEFAULTS = { kind: "password", length: 20, upper: true, lower: true, digits: true, symbols: true, extended: false,
-                   words: 6, sep: "-", case: "lower", number: false };
 
 function makerLink() {
   return button("link makerlink", "make a strong password", () => showMaker());
+}
+
+// Copying without My Journal: the clipboard API, or else the older way (both allowed by "clipboardWrite")
+async function browserCopy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    const box = el("textarea");
+    box.value = text;
+    box.style.cssText = "position: fixed; left: -9999px; top: 0;";
+    document.body.append(box);
+    box.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (e2) {
+      ok = false;
+    }
+    box.remove();
+    return ok;
+  }
 }
 
 function strength(bits) {
   return bits < 50 ? "weak" : bits < 70 ? "fair" : bits < 100 ? "strong" : "very strong";
 }
 
-// The password maker: a strong password or passphrase to paste anywhere. My Journal makes it (and keeps the
-// choices, shared with its own maker); the copy goes through it too, so it's gone from the clipboard in 30 s.
-function showMaker() {
-  const opts = Object.assign({}, DEFAULTS, maker || {});
+// The password maker: a strong password or passphrase to paste anywhere, made right here (maker.js), so it
+// works whether or not My Journal is running. Copying goes through My Journal when it can (cleared from the
+// clipboard after 30 seconds, kept out of clipboard history); otherwise the browser copies it.
+async function showMaker() {
+  const opts = MJMaker.clean((await storage.get("maker")).maker);
   const out = el("div", "pw", "…");
   status = el("div", "status");
   const info = el("div", "info");
@@ -227,9 +248,7 @@ function showMaker() {
     range.value = num.value = opts[key];
     for (const kind of ["password", "passphrase"]) tab[kind].classList.toggle("on", opts.kind === kind);
     if (opts.kind === "passphrase") {
-      const kinds = el("div", "kinds");
-      kinds.append(check("number", "add a number to one word", true));
-      choices.replaceChildren(chips("case", CASES, "case"), chips("sep", SEPS, "between"), kinds);
+      choices.replaceChildren(chips("case", CASES, "case"), chips("sep", SEPS, "between"));
     } else {
       const kinds = el("div", "kinds");
       for (const [k, label] of KINDS) kinds.append(check(k, label, k === "extended"));
@@ -240,15 +259,19 @@ function showMaker() {
   let asked = 0;
   async function make() {
     const n = ++asked;
-    const r = await send({ type: "generate", options: opts });
+    let r;
+    try {
+      r = await MJMaker.make(opts);
+    } catch (e) {
+      return say("The word list didn't load. Try again.");
+    }
     if (n !== asked) return;                     // a newer one's on its way
-    if (r.error) return say("My Journal isn't running. Open it, then try again.");
-    current = r.password || "";
+    current = r.password;
     out.textContent = current;
     out.classList.toggle("long", current.length > 120);
-    if (r.options) Object.assign(opts, r.options);
-    maker = Object.assign({}, opts);
-    if (r.bits != null) strong.textContent = `${strength(r.bits)}: about ${r.bits} bits`;
+    Object.assign(opts, r.options);
+    storage.set({ maker: Object.assign({}, opts) });
+    strong.textContent = `${strength(r.bits)}: about ${r.bits} bits`;
     const [key] = span();
     range.value = num.value = opts[key];
     say("");
@@ -261,8 +284,14 @@ function showMaker() {
   });
   const copy = button("btn main", "Copy", async () => {
     if (!current) return;
-    const r = await send({ type: "copy-new", password: current });
-    say(r.copied ? "Copied. It's cleared from the clipboard after 30 seconds." : "That didn't copy. Try again.");
+    const text = current;
+    const r = await send({ type: "copy-new", password: text });
+    if (r.copied) return say("Copied. It's cleared from the clipboard after 30 seconds.");
+    if (await browserCopy(text)) {               // My Journal isn't there: the browser copies it
+      say("Copied. (My Journal isn't running, so it stays on the clipboard until you copy something else.)");
+    } else {
+      say("That didn't copy. Select it above and copy it yourself.");
+    }
   });
   const row = el("div", "row");
   row.append(button("link back", "back", () => start()), copy);
@@ -273,7 +302,8 @@ function showMaker() {
 
 function render(r) {
   if (r.error === "no-app") {
-    return page("My Journal", el("div", "text", "My Journal isn't running. Open it (the tray is fine), then try again."));
+    return page("My Journal", el("div", "text", "My Journal isn't running. Open it (the tray is fine), then try again."),
+                makerLink());
   }
   if (r.error === "older") {
     return page("Your logins", el("div", "text",
@@ -315,7 +345,6 @@ async function start() {
   page("Your logins", el("div", "small", "Asking My Journal…"));
   const r = await send({ type: "settings" });   // is My Journal there? (says nothing about your logins)
   if (r.error) return render(r);
-  if (r.maker) maker = r.maker;
   if (!r.has_logins) return render({ logins: [], ask: r.ask });
   render(await send({ type: "list" }));          // still unlocked from earlier in this browser session?
 }
