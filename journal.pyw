@@ -2401,6 +2401,15 @@ def search_todos(app, q):
         detail = " · ".join(x for x in (f"done {when}" if when else "", f"added {added}" if added else "") if x)
         out.append({"kind": "hit", "title": text, "todo": t, "snip": (detail, "", ""), "info": where,
                     "words": all(w in text.lower() for w in words)})
+    for lst in sorted(app.store.shop_lists, key=lambda x: x.get("archived") or "", reverse=True):
+        stamp = list_stamp(lst.get("archived"))         # past shopping lists: what was on them, and when
+        for it in lst.get("items", []):
+            text = it.get("text", "").replace("\n", " ")
+            if not all(w in text.lower() + " " + stamp.lower() for w in words):
+                continue
+            out.append({"kind": "hit", "title": text, "shoplist": lst, "snip": (f"archived {stamp}", "", ""),
+                        "info": "past shopping list, got" if it.get("got") else "past shopping list",
+                        "words": all(w in text.lower() for w in words)})
     out.sort(key=lambda r: not r["words"])
     return out
 
@@ -2714,6 +2723,8 @@ class DoneContent(Content):
         self.links = []
         if not self.rows:
             self.links.append(("nothing archived yet" if archive else "nothing crossed off yet", None, None))
+        if self.rows and not archive:
+            self.links.append(("archive crossed-off tasks", ("archive", None), book.archive_done))
         if self.rows:
             self.links.append(("empty the archive", ("empty", None), book.empty_archive) if archive
                               else ("clear crossed-off tasks", ("clear", None), book.clear_done))
@@ -3044,7 +3055,8 @@ class ShopArchiveContent(Content):
         cw = (pg.x1 - pg.x0 - self.GAP) / 2
         self.tx_off = 18 + self.b + 12
         tw = cw - self.tx_off - 16
-        lists = sorted(self.app.store.shop_lists, key=lambda x: x.get("archived") or "", reverse=True)
+        self.oldest = bool(self.app.settings.get("shop_lists_oldest_first"))
+        lists = sorted(self.app.store.shop_lists, key=lambda x: x.get("archived") or "", reverse=not self.oldest)
         self.n = len(lists)
         y0 = pg.ty + 26
         cols = [y0] * 4                                  # left page: columns 0 and 1; right page: 2 and 3
@@ -3071,10 +3083,24 @@ class ShopArchiveContent(Content):
         y = self.page.ty - 18 - self.scroll
         return QRectF(self.page.x0, y - sfm.ascent() - 3, sfm.horizontalAdvance("‹ back to To-Do") + 4, sfm.height() + 6)
 
+    def find_rect(self):
+        w = QFontMetricsF(self.f.hand_small).horizontalAdvance("find") + 22
+        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+
+    def order_text(self):
+        return "oldest at the top" if self.oldest else "newest at the top"
+
+    def order_rect(self):
+        w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.order_text()) + 20
+        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+
     def items(self):
         out = [(r.translated(0, -self.scroll), ("list", lst["id"]), None) for lst, r, _ in self.cards]
         if self.page.side == "left":
             out.append((self.door_rect(), ("back", None), lambda: self.book.show_shop_archive(False)))
+            out.append((self.find_rect(), ("find", None), self.app.open_find))
+        elif self.n > 1:
+            out.append((self.order_rect(), ("order", None), self.book.flip_shop_order))
         return out
 
     def move(self, e):
@@ -3096,13 +3122,16 @@ class ShopArchiveContent(Content):
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
         if pg.side == "left":
-            pg.paint_header(p, "Shopping Lists", "archived, newest first", self.scroll)
+            pg.paint_header(p, "Shopping Lists", "your past lists", self.scroll)
+            paint_find_link(p, self, self.find_rect())
             r = self.door_rect()
             p.setFont(f.hand_small)
             p.setPen(shade(T.red, .75) if self.hover == ("back", None) else qc(T.red, 210))
             p.drawText(QPointF(r.left() + 2, pg.ty - 18 - self.scroll), "‹ back to To-Do")
         else:
             pg.paint_header(p, "", f"{self.n} list{'' if self.n == 1 else 's'}" if self.n else None, self.scroll)
+            if self.n > 1:
+                paint_order_link(p, self, self.order_rect(), self.order_text())
         pg.draw_rules(p, self.scroll)
         if not self.n and pg.side == "left":
             p.setFont(f.hand)
@@ -3119,6 +3148,10 @@ class ShopArchiveContent(Content):
         tilt = (sum(map(ord, seed)) % 7 - 3) * .45         # each one sits a little askew, its own way
         if self.hover == ("list", seed):
             r = r.translated(0, -2)
+        if self.book.shop_flash == seed:                   # just picked in Find
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qc(T.select, 210))
+            p.drawRoundedRect(r.adjusted(-9, -9, 9, 9), 10, 10)
         card = ShopCard(r, "shopping" + seed)
         c = note_tint(T, NOTE_COLORS["Cream"])
         p.save()
@@ -4283,6 +4316,7 @@ class BookWindow(QWidget):
         self.todo_focus = "today"   # ...and which one to go back to
         self.todo_archive = False   # To-Do: the Done page showing the archive
         self.shop_archive = False   # To-Do: both pages showing the archived shopping lists
+        self.shop_flash = None      # an archived shopping list just picked in Find
         self.todo_flash = None      # ...and the task just picked in Find, highlighted for a moment
         self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
         self.vault_closed = set()   # ...and the groups folded away
@@ -5160,6 +5194,7 @@ class BookWindow(QWidget):
         if t not in self.app.store.todos:
             return
         self.todo_archive = bool(t["done"] and t.get("archived"))
+        self.shop_archive = False
         self.todo_flash = t["id"]
         self.render_spread()
         if not t["done"] and todo_section(t) == "shop":
@@ -5260,6 +5295,36 @@ class BookWindow(QWidget):
     def show_shop_archive(self, on):
         self.shop_archive = on
         self.render_spread()
+
+    def flip_shop_order(self):
+        """The Shopping Lists pages: newest list first, or oldest."""
+        st = self.app.settings
+        st["shop_lists_oldest_first"] = not st.get("shop_lists_oldest_first", False)
+        self.app.schedule_save()
+        self.render_spread()
+
+    def show_shop_list(self, lst):
+        """Turn to an archived shopping list picked in Find, and pick it out."""
+        if lst not in self.app.store.shop_lists:
+            return
+        if self.mode != "todo":
+            return
+        self.shop_archive = True
+        self.shop_flash = lst["id"]
+        self.render_spread()
+        for pg in (self.left, self.right):
+            c = pg.content
+            card = next((r for x, r, _ in getattr(c, "cards", []) if x is lst), None)
+            if card is not None:
+                c.set_scroll(card.top() - pg.h / 4)
+                pg.update()
+
+        def unflash(lid=lst["id"]):
+            if self.shop_flash == lid:
+                self.shop_flash = None
+                self.left.update()
+                self.right.update()
+        QTimer.singleShot(2200, unflash)
 
     def restore_shop_list(self, lst):
         """An archived list's things back on the shopping list (after anything on it now)."""
@@ -6749,9 +6814,10 @@ class FindBox(ConfirmBox):
 
 
 class TodoFindBox(FindBox):
-    """Find a task: to do, crossed off or archived."""
+    """Find a task: to do, crossed off or archived. Or something on a shopping list, past ones too."""
     TITLE = "Find a task"
-    BLURB = "Words from a task, or when it was done (yesterday, 14 Dec). Finds crossed-off and archived ones too."
+    BLURB = ("Words from a task, or when it was done (yesterday, 14 Dec). Finds crossed-off and archived ones too, "
+             "and what's on your shopping lists, past ones too.")
     EMPTY = "no tasks yet"
 
     def find(self, text):
@@ -7646,7 +7712,10 @@ class App:
         if self.book.mode == "todo":
             box = TodoFindBox(self, self.book)
             if box.exec() == QDialog.DialogCode.Accepted and box.chosen:
-                self.book.show_todo(box.chosen["todo"])
+                if box.chosen.get("shoplist"):
+                    self.book.show_shop_list(box.chosen["shoplist"])
+                else:
+                    self.book.show_todo(box.chosen["todo"])
             return
         box = FindBox(self, self.book)
         if box.exec() == QDialog.DialogCode.Accepted and box.chosen:
