@@ -15,7 +15,9 @@ anti-aliased edges and text. Pages turn with a smooth 60fps animation.
 | --- | --- |
 | ![To-Do list](docs/screenshots/todo-classic.png) | ![Passwords](docs/screenshots/passwords-classic.png) |
 
-![Sticky notes, with two peeled off onto the desktop](docs/screenshots/notes-rustic.png)
+| Sticky notes | Find (Ctrl+F) |
+| --- | --- |
+| ![Sticky notes, with two peeled off onto the desktop](docs/screenshots/notes-rustic.png) | ![Find in your journal](docs/screenshots/find.png) |
 
 | Settings | Filling a login in the browser | The browser menu |
 | --- | --- | --- |
@@ -64,6 +66,13 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 ## Using the book
 
 - **Write**: click anywhere on a page and type. Your words go straight onto the ruled lines in handwriting. Each page is one day, and everything saves as you type.
+- **Time stamps**: when you start writing on today's page, the time goes on a line of its own above what you write (in pencil grey, the way Windows writes times: *21:42* or *9:42 pm*). Come back to it after half an hour or more and the next thing you write gets a new one. It's only added at the end of the page, never when you're changing something you wrote earlier, and never on other days' pages. Turn it off in **Settings → Time stamps**.
+- **Find** (**Ctrl+F**, or **find** at the top of any journal page): type words, a time, a date or a page number, and pick a result to turn to it.
+  - **Words** find every page with all of them, newest first, each with the time it was written under and the words around the match. Picking one turns to that page with the words selected.
+  - **A time**: *9pm* (any time in that hour), *9:42 pm*, *21:30*, or *morning*, *afternoon*, *evening* or *night* finds the time stamps then. *9:30* on its own finds both 9:30 am and 9:30 pm.
+  - **A date**: *today*, *yesterday*, *monday*, *14 Dec*, *Dec 14 2025*, *14/12* or *2026-12-14* offers **Go to** that day. With no year, it's the most recent one.
+  - **A page**: *page 12*, *p12* or just *12*.
+  - Nothing typed lists your latest pages. Use the arrow keys and Enter, or click.
 - **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
 - **Turn pages**: click the curled corner at the bottom of a page, or press Page Up / Page Down.
 - **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme) always takes you back to today's page, from anywhere in the book.
@@ -94,6 +103,8 @@ The **Passwords** tab keeps your logins: site, username, password, website, grou
 - **Locking:** Passwords lock again whenever you **close the book** (to the tray) or quit. **Minimizing doesn't lock them.** Opening the tab when they're locked asks for the password.
 - **+ add a login** starts a new one with a strong password already filled in. **search** filters by site, username, website or group.
 - **Groups:** type a group into a login's **group** line (for example *Work*, *Shopping* or *Money*). Once any login has a group, the list shows each group under its own heading, with how many logins are in it, and logins without one go under **no group** at the end. As you type a group, the groups you already have come up to pick from. Capitals and spaces don't matter: *Work* and *work* are the same group. Click a heading to fold its logins away, or click it again to open them. Searching opens every group, and folded groups open again when Passwords locks. Clear a login's group line to take it out of its group.
+- **Dragging into groups:** drag a login onto a group's heading, or onto any login in that group, to move it there. The group lights up as you drag over it. Drop it on **no group** to take it out of its group.
+- **Right-click a login** for **New group…** (puts it in a new group you name), **Move to group** (any of your groups), **Take out of** its group, and **Delete login…**. **Right-click a group's heading** to **Rename** it (every login in it moves along) or **Ungroup** its logins.
 - **show** / **hide** reveals the password, **copy** puts it (or the username) on the clipboard for 30 seconds and then clears it, and keeps it out of Windows' clipboard history (Win+V) and cloud clipboard. **make a strong one** replaces it with a new random 20-character password, after asking.
 - Logins are part of your journal, so they're in **backups** and in the **folder you choose**, still locked with your journal's password. Logins set up with a separate Passwords password in an earlier version ask for that once, then switch to your journal's password.
 
@@ -108,7 +119,7 @@ With My Journal's extension in Chrome (or Brave, Opera, Edge or another Chromium
 - **Which logins:** the ones whose **website** is the site you're on, matched on the site's own domain (a login for mail.google.com is offered on accounts.google.com too, but not on google.com.evil.com). A login with no website is matched by its name if that's an address, like `github.com`. For shared hosting such as `someone.github.io`, only that exact address.
 - **Two-step sign-ins** (username, then password on the next page, like Amazon or Google): pick your login on the first page, and the password is filled in on the next. Saving works the same way: the username typed on the first page is kept with the login. A login saved without a username gets one the next time you sign in with it (the card offers **Update**).
 - It won't fill a password into a page that isn't secure (no https), except on your own PC (`localhost`). It doesn't offer anything on sign-up forms, and **not now** or **×** hides the card for that page.
-- **Saving new logins:** sign in somewhere with a login My Journal doesn't have, and once the sign-in works (the sign-in form goes away), the card asks **Save your login for example.com in My Journal?** **Save** adds it to Passwords, with the site, username, password and website. If Passwords is locked, My Journal asks for your journal's password first. If you sign in with a new password for a login you've saved, it offers to **Update** it instead.
+- **Saving new logins:** sign in somewhere with a login My Journal doesn't have, and once the sign-in works (the sign-in form goes away), the card asks **Save your login for example.com in My Journal?** **Save** adds it to Passwords, with the site, username, password and website. It's named after the site itself, not its whole address: *amazon* for www.amazon.co.uk, *google* for accounts.google.com (shared addresses like someone.github.io, and ones like localhost, keep their whole address). Rename it any time. If Passwords is locked, My Journal asks for your journal's password first. If you sign in with a new password for a login you've saved, it offers to **Update** it instead.
   - A sign-in that doesn't work (the form's still there, asking again) isn't offered.
   - **not now** skips it this time. **never for this site** stops asking there, on all your PCs.
   - While Passwords is locked, it only asks on sites you've no login for yet.
@@ -133,6 +144,7 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 - **Ruled lines** and **Margin line**: turn the lines on the pages on or off.
 - **Title page**: show or hide the "My Journal" page at the front. When it's hidden, page 1 sits on the left.
 - **Flip the book**: read it back to front. Today is page 1, and pages turn the other way: click the curled corner on the left page to go back to earlier days, and the corner on the right page to come forward again.
+- **Time stamps**: on by default. The time goes above what you write when you start writing on today's page (see **Using the book**).
 - **Typing sounds**: keyboard sounds as you type in the journal, the to-do list and sticky notes. The app plays `.wav` files from a `sounds` folder next to `journal.pyw`: `key*.wav`, `space*.wav` and `enter*.wav` for typing, `page*.wav` for a page turn and `pop*.wav` for a sticky note. Each kind can have several files, picked at random, so you can swap in your own. Without the folder the app is silent.
 - **Page turn sound**: the sound of a real page turning, whenever a page turns. Turning it off doesn't silence the sticky-note sound: that one plays at the typing volume instead.
 - **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.

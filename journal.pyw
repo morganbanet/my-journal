@@ -11,6 +11,7 @@ Everything is saved automatically to data/journal.json next to this file.
 import datetime as dt
 import itertools
 import json
+import re
 import math
 import os
 import random
@@ -25,10 +26,10 @@ import hmac
 import base64
 import ctypes
 
-from PySide6.QtCore import QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QEasingCurve
+from PySide6.QtCore import QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QEasingCurve, QLocale, QTime
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
-                           QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence,
+                           QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
                            QGuiApplication, QPalette, QIcon, QCursor)
 from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
                                QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog)
@@ -210,6 +211,16 @@ class Autofill:
         return ".".join(parts[-n:])
 
     @classmethod
+    def site_name(cls, host):
+        """What an auto-saved login is called: www.amazon.co.uk -> amazon, mail.google.com -> google.
+        Shared hosting and plain addresses keep the whole host (someone.github.io, localhost)."""
+        b = cls.base(host)
+        if b == host and (host.count(".") < 1 or host.replace(".", "").isdigit() or ":" in host or "[" in host
+                          or any(host == sh or host.endswith("." + sh) for sh in cls.SHARED)):
+            return host
+        return b.split(".")[0] or host
+
+    @classmethod
     def fits(cls, login, page_host):
         return bool(page_host) and cls.base(page_host) in {cls.base(h) for h in cls.login_hosts(login)}
 
@@ -263,7 +274,225 @@ class Autostart:
 
 DEFAULT_SETTINGS = {"theme": "classic", "rules": True, "margin": True, "title_page": True, "newest_first": False,
                     "typing_sounds": True, "page_sound": True, "volume": 0.6, "autostart": True, "ask_password": False,
-                    "ask_on_open": False}
+                    "ask_on_open": False, "time_stamps": True}
+
+STAMP_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*(?:([ap])\.?\s*m\.?)?\s*$", re.I)
+
+
+def stamp_minutes(m):
+    """A time stamp's time, in minutes after midnight."""
+    h, mi = int(m.group(1)), int(m.group(2))
+    if m.group(3):
+        h = h % 12 + (12 if m.group(3).lower() == "p" else 0)
+    return h * 60 + mi
+
+
+def find_stamps(text):
+    """The time stamps on a page, each a line of its own: [(start, end, minutes, how it's written)]."""
+    out, pos = [], 0
+    for line in text.split("\n"):
+        m = STAMP_RE.match(line)
+        if m and int(m.group(2)) < 60 and int(m.group(1)) < 24:
+            out.append((pos, pos + len(line), stamp_minutes(m), line.strip()))
+        pos += len(line) + 1
+    return out
+
+
+def now_stamp():
+    """The time now, written the way Windows is set to write times (9:42 pm, or 21:42)."""
+    t = QTime.currentTime()
+    text = QLocale.system().toString(t, QLocale.FormatType.ShortFormat)
+    text = re.sub(r"\s*([AaPp])\.?\s*[Mm]\.?$", lambda m: " " + m.group(1).lower() + "m", text.strip())
+    m = STAMP_RE.match(text)
+    if not m or stamp_minutes(m) != t.hour() * 60 + t.minute():
+        text = f"{t.hour():02d}:{t.minute():02d}"
+    return text
+
+
+TIMES_OF_DAY = {"morning": [(300, 719)], "afternoon": [(720, 1019)], "evening": [(1020, 1259)],
+                "night": [(1260, 1439), (0, 299)]}
+
+
+def parse_time_query(q):
+    """A search for a time: 9pm, 9:42 pm, 21:42, 9:42 (am or pm), morning… as [(from, to)] minutes, or None."""
+    q = q.strip().lower()
+    if q.startswith("at "):
+        q = q[3:].strip()
+    if q in TIMES_OF_DAY:
+        return TIMES_OF_DAY[q]
+    m = re.fullmatch(r"(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s*m?\.?", q)
+    if m:
+        h, ap = int(m.group(1)), m.group(3)
+        if not 1 <= h <= 12:
+            return None
+        h = h % 12 + (12 if ap == "p" else 0)
+        if m.group(2) is None:
+            return [(h * 60, h * 60 + 59)]
+        mi = int(m.group(2))
+        return [(h * 60 + mi, h * 60 + mi)] if mi < 60 else None
+    m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", q)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        if h > 23 or mi > 59:
+            return None
+        hours = {h} | ({h + 12} if 1 <= h <= 11 else {0} if h == 12 else set())
+        return [(x * 60 + mi, x * 60 + mi) for x in sorted(hours)]
+    return None
+
+
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def parse_date_query(q, today=None):
+    """A search for a date: today, yesterday, monday, 14 dec, dec 14 2026, 14/12, 2026-12-14… or None.
+    With no year, the latest one that isn't in the future."""
+    today = today or dt.date.today()
+    q = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", q.strip().lower().replace(",", " "))
+    q = re.sub(r"\s+", " ", q)
+    if q in ("today", "yesterday", "tomorrow"):
+        return today + dt.timedelta(days={"today": 0, "yesterday": -1, "tomorrow": 1}[q])
+    last = q.startswith("last ")
+    word = q[5:] if last else q
+    if len(word) >= 3 and word[:3] in WEEKDAYS and (word in ("tues", "thur", "thurs", "weds") or
+                                                    "monday tuesday wednesday thursday friday saturday sunday".find(word) >= 0):
+        back = (today.weekday() - WEEKDAYS.index(word[:3])) % 7
+        return today - dt.timedelta(days=back or (7 if last else 0))
+
+    def make(y, mo, d):
+        try:
+            when = dt.date(y if y is not None else today.year, mo, d)
+        except ValueError:
+            return None
+        if y is None and when > today:
+            try:
+                when = when.replace(year=when.year - 1)
+            except ValueError:
+                return None
+        return when
+
+    def year(text):
+        if text is None:
+            return None
+        y = int(text)
+        return y + 2000 if y < 100 else y
+
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", q)
+    if m:
+        return make(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2}|\d{4}))?", q)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        month_first = QLocale.system().dateFormat(QLocale.FormatType.ShortFormat).lower().lstrip("d").startswith("m") \
+            and not QLocale.system().dateFormat(QLocale.FormatType.ShortFormat).lower().startswith("d")
+        d, mo = (b, a) if month_first else (a, b)
+        return make(year(m.group(3)), mo, d)
+    m = re.fullmatch(r"(\d{1,2}) ([a-z]+)(?: (\d{2}|\d{4}))?", q) or None
+    if m and m.group(2)[:3] in MONTHS and "january february march april may june july august september october november december".find(m.group(2)) >= 0:
+        return make(year(m.group(3)), MONTHS.index(m.group(2)[:3]) + 1, int(m.group(1)))
+    m = re.fullmatch(r"([a-z]+) (\d{1,2})(?: (\d{2}|\d{4}))?", q)
+    if m and m.group(1)[:3] in MONTHS and "january february march april may june july august september october november december".find(m.group(1)) >= 0:
+        return make(year(m.group(3)), MONTHS.index(m.group(1)[:3]) + 1, int(m.group(2)))
+    return None
+
+
+def long_date(d):
+    return f"{d:%A} {d.day} {d:%B} {d.year}"
+
+
+def snippet_of(text, start, end, before=34):
+    """(before, the match, after) from a page, on one line, for a search result."""
+    flat = text.replace("\n", " ")
+    a = max(0, start - before)
+    if a > 0:
+        sp = flat.find(" ", a)
+        a = sp + 1 if 0 <= sp < start else a
+    return ("…" if a > 0 else "") + flat[a:start], flat[start:end], flat[end:end + 120]
+
+
+def first_words(text):
+    """A page's opening words (skipping its time stamps), for a search result."""
+    lines = [ln for ln in text.split("\n") if ln.strip() and not STAMP_RE.match(ln)]
+    return " ".join(lines)[:140] if lines else ""
+
+
+def search_journal(app, q):
+    """What the Find box shows for what's typed: places to go to (a date, a page) first, then the pages
+    that match, newest first. Each is a dict: kind ("go" or "hit", "none" for one that can't be opened),
+    date, title, info, snip (before, match, after), sel (where to select on the page, or None)."""
+    book, pages = app.book, app.store.journal
+    q = q.strip()
+    out = []
+
+    def page_info(d):
+        no = book.page_of(d)
+        return f"page {no}" if no >= 1 else ""
+
+    if not q:                                        # nothing typed: the latest pages
+        for key in sorted(pages, reverse=True)[:60]:
+            d = dt.date.fromisoformat(key)
+            stamps = find_stamps(pages[key])
+            info = " · ".join(x for x in (page_info(d), stamps[-1][3] if stamps else "") if x)
+            out.append({"kind": "hit", "date": d, "title": long_date(d), "info": info,
+                        "snip": ("", "", first_words(pages[key])), "sel": None})
+        return out
+    when = parse_date_query(q)
+    if when:
+        no = book.page_of(when)
+        text = pages.get(when.isoformat(), "")
+        if no >= 1:
+            out.append({"kind": "go", "date": when, "title": f"Go to {long_date(when)}", "info": f"page {no}",
+                        "snip": ("", "", first_words(text) or "nothing written"), "sel": None})
+        else:
+            out.append({"kind": "none", "date": when, "title": long_date(when), "info": "",
+                        "snip": ("", "", "before this journal begins" if when < dt.date.today() else "not in the book yet"),
+                        "sel": None})
+    m = re.fullmatch(r"(?:page|pg|p)\.?\s*(\d{1,6})|#?(\d{1,5})", q, re.I)
+    if m:
+        no = int(m.group(1) or m.group(2))
+        if no >= 1:
+            d = book.date_for(no)
+            out.append({"kind": "go", "date": d, "title": f"Go to page {no}", "info": long_date(d),
+                        "snip": ("", "", first_words(pages.get(d.isoformat(), "")) or "nothing written"), "sel": None})
+    ranges = parse_time_query(q)
+    if ranges:                                       # time stamps in that time
+        for key in sorted(pages, reverse=True):
+            d, text = dt.date.fromisoformat(key), pages[key]
+            for start, end, mins, label in find_stamps(text):
+                if any(lo <= mins <= hi for lo, hi in ranges):
+                    after = first_words(text[end:])
+                    out.append({"kind": "hit", "date": d, "title": long_date(d),
+                                "info": " · ".join(x for x in (page_info(d), label) if x),
+                                "snip": ("", label, "  " + after), "sel": (start, end)})
+        if q.lower() not in TIMES_OF_DAY:            # "evening" might be a word you wrote, too
+            return out
+    words = q.lower().split()
+    for key in sorted(pages, reverse=True):
+        d, text = dt.date.fromisoformat(key), pages[key]
+        low = text.lower()
+        if not all(w in low for w in words):
+            continue
+        i = low.find(words[0])
+        stamp = next((x[3] for x in reversed(find_stamps(text)) if x[0] <= i), "")
+        count = low.count(words[0])
+        info = " · ".join(x for x in (page_info(d), stamp, f"{count} times" if count > 1 else "") if x)
+        out.append({"kind": "hit", "date": d, "title": long_date(d), "info": info,
+                    "snip": snippet_of(text, i, i + len(words[0])), "sel": (i, i + len(words[0]))})
+    return out
+
+
+class StampHighlighter(QSyntaxHighlighter):
+    """Time stamps written in pencil, so they stand apart from what you wrote."""
+
+    def __init__(self, doc, color):
+        super().__init__(doc)
+        self.fmt = QTextCharFormat()
+        self.fmt.setForeground(color)
+
+    def highlightBlock(self, text):
+        if STAMP_RE.match(text):
+            self.setFormat(0, len(text), self.fmt)
+
 
 def group_key(e):
     """A login's group, as compared: "Work" and "work " are the same group. "" for none."""
@@ -1090,7 +1319,12 @@ class LinedTextEdit(QTextEdit):
         self.textChanged.connect(lambda: on_change(self.toPlainText()))
         doc.contentsChange.connect(lambda *_: QTimer.singleShot(0, self.keep_on_lines))
 
+    before_typing = None                     # called just before a typed letter goes in (journal time stamps)
+
     def keyPressEvent(self, e):
+        if (self.before_typing and e.text() and e.text().isprintable()
+                and not (e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))):
+            self.before_typing()
         # Enter makes the new line here: Qt's own Enter, on an empty line, only clears that line's format
         # (so the first Enter on a fresh page did nothing, and the lines after it drifted off the rules)
         if (e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
@@ -1402,6 +1636,8 @@ class JournalContent(Content):
         hint = "Dear diary…" if self.date == dt.date.today() else ""
         self.edit = LinedTextEdit(pg, store.get(key, ""), changed, hint)
         self.edit.setGeometry(0, pg.ty, pg.w, pg.h - pg.ty - 46)
+        self.edit.before_typing = self.stamp_if_new
+        self.stamps = StampHighlighter(self.edit.document(), self.T.pencil)
         self.edit.show()
         self.widgets.append(self.edit)
         if self.turn:
@@ -1423,15 +1659,67 @@ class JournalContent(Content):
             p.setFont(f.stamp)
             p.drawText(box, CENTER, "today")
             p.restore()
+        r = self.find_rect()                            # find: a little magnifying glass
+        ink = shade(T.red, .75) if self.hover == ("find", None) else qc(T.red, 200)
+        p.setPen(QPen(ink, 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        cy = r.center().y()
+        p.drawEllipse(QPointF(r.left() + 6, cy - 1), 5, 5)
+        p.drawLine(QPointF(r.left() + 9.6, cy + 2.6), QPointF(r.left() + 13.5, cy + 6.5))
+        p.setFont(f.hand_small)
+        p.setPen(ink)
+        p.drawText(QPointF(r.left() + 19, cy + QFontMetricsF(f.hand_small).ascent() / 2 - 1), "find")
         p.setFont(f.num)
         p.setPen(T.pencil)
         p.drawText(QRectF(0, pg.h - 32, pg.w, 20), CENTER, str(self.page_no))
         if self.corner:
             self.corner.paint(p)
 
+    STAMP_GAP = 30 * 60          # a new time stamp after this long away from the page (seconds)
+
+    def stamp_if_new(self):
+        """Starting to write on today's page (or coming back to it after a while): the time goes on a line
+        of its own above what you write. Only at the end of the page, never in the middle of it."""
+        app = self.app
+        now = dt.datetime.now()
+        typed = app.__dict__.setdefault("last_typed", {})
+        last, typed[self.key] = typed.get(self.key), now
+        if not app.settings.get("time_stamps", True) or self.date != now.date():
+            return
+        if last and (now - last).total_seconds() < self.STAMP_GAP:
+            return
+        ed = self.edit
+        cur = ed.textCursor()
+        text = ed.toPlainText()
+        if cur.hasSelection() or text[cur.position():].strip():
+            return
+        stamps = find_stamps(text)
+        if stamps and 0 <= now.hour * 60 + now.minute - stamps[-1][2] < self.STAMP_GAP // 60:
+            return                                    # stamped a moment ago (before My Journal restarted)
+        before = text[:cur.position()]
+        cur.beginEditBlock()
+        if before.strip():
+            for _ in range(0 if before.endswith("\n\n") else 1 if before.endswith("\n") else 2):
+                cur.insertBlock(ed.line_fmt)
+        cur.insertText(now_stamp())
+        cur.insertBlock(ed.line_fmt)
+        cur.endEditBlock()
+        ed.setTextCursor(cur)
+
+    def find_rect(self):
+        pg, f = self.page, self.f
+        w = QFontMetricsF(f.hand_small).horizontalAdvance("find") + 22
+        return QRectF(pg.x1 - w, 18, w, 24)
+
+    def items(self):
+        return [(self.find_rect(), ("find", None), self.app.open_find)]
+
     def press(self, e):
         if self.corner and self.corner.contains(e.position()):
             self.book.flip(self.corner.direction)
+            return
+        if self.find_rect().contains(e.position()):
+            self.app.open_find()
             return
         self.focus()
 
@@ -1439,11 +1727,18 @@ class JournalContent(Content):
         hot = bool(self.corner and self.corner.contains(e.position()))
         if self.corner:
             self.corner.set_hot(hot)
-        self.page.setCursor(Qt.CursorShape.PointingHandCursor if hot else Qt.CursorShape.IBeamCursor)
+        find = self.find_rect().contains(e.position())
+        if (self.hover == ("find", None)) != find:
+            self.hover = ("find", None) if find else None
+            self.page.update()
+        self.page.setCursor(Qt.CursorShape.PointingHandCursor if hot or find else Qt.CursorShape.IBeamCursor)
 
     def leave(self):
         if self.corner:
             self.corner.set_hot(False)
+        if self.hover:
+            self.hover = None
+            self.page.update()
 
     def focus(self):
         self.edit.setFocus()
@@ -1979,6 +2274,107 @@ class PasswordListContent(Content):
                 out.append((r, ("login", row[1]["id"]), lambda e=row[1]: app.select_login(e)))
         return out
 
+    # -- dragging a login onto a group (its heading, or any login in it)
+    def press(self, e):
+        key, _ = self.hit(e.position())
+        self.drag = {"id": key[1], "from": e.position(), "on": False} if key and key[0] == "login" else None
+        super().press(e)
+
+    def drop_target(self, pos):
+        """The group a login dropped here goes into: its key ("" for no group), or None for nowhere."""
+        if not any(row[0] == "group" for row in self.rows):
+            return None
+        key, _ = self.hit(pos)
+        if not key:
+            return None
+        if key[0] == "group":
+            return key[1]
+        if key[0] == "login":
+            e = next((e for e in self.app.vault["entries"] if e["id"] == key[1]), None)
+            return group_key(e) if e else None
+        return None
+
+    def move(self, e):
+        d = getattr(self, "drag", None)
+        if d and e.buttons() & Qt.MouseButton.LeftButton:
+            pos = e.position()
+            if not d["on"] and (pos - d["from"]).manhattanLength() > 8:
+                d["on"] = True
+            if d["on"]:
+                pg = self.page
+                if pos.y() < pg.ty + 10:                      # near an edge: scroll along
+                    self.set_scroll(self.scroll - 10)
+                elif pos.y() > pg.h - 40:
+                    self.set_scroll(self.scroll + 10)
+                d["pos"], d["target"] = pos, self.drop_target(pos)
+                self.page.setCursor(Qt.CursorShape.ClosedHandCursor if d["target"] is not None
+                                    else Qt.CursorShape.ForbiddenCursor)
+                self.page.update()
+                return
+        super().move(e)
+
+    def release(self, e):
+        d, self.drag = getattr(self, "drag", None), None
+        if d and d["on"]:
+            target = self.drop_target(e.position())
+            login = next((x for x in self.app.vault["entries"] if x["id"] == d["id"]), None) if self.app.vault else None
+            if login is not None and target is not None and target != group_key(login):
+                self.app.set_login_group(login, group_names(self.app.vault["entries"]).get(target, ""))
+            self.page.setCursor(Qt.CursorShape.ArrowCursor)
+            self.page.update()
+            return
+        super().release(e)
+
+    def leave(self):
+        super().leave()
+
+    # -- right-click: new group, move to a group, rename a group
+    def context(self, e):
+        key, _ = self.hit(e.position())
+        app = self.app
+        if not key or app.vault is None:
+            return
+        names = group_names(app.vault["entries"])
+        m = paper_menu(app, self.page)
+        if key[0] == "login":
+            login = next(x for x in app.vault["entries"] if x["id"] == key[1])
+            app.select_login(login)
+            mine = group_key(login)
+            m.addAction("New group…", lambda: self.new_group(login))
+            if names:
+                sub_menu = paper_menu(app, m)
+                sub_menu.setTitle("Move to group")
+                for k, name in sorted(names.items(), key=lambda kv: kv[1].lower()):
+                    a = sub_menu.addAction(name, lambda name=name: app.set_login_group(login, name))
+                    a.setCheckable(True)
+                    a.setChecked(k == mine)
+                    a.setEnabled(k != mine)
+                m.addMenu(sub_menu)
+            if mine:
+                m.addAction(f"Take out of {names[mine]}", lambda: app.set_login_group(login, ""))
+            m.addSeparator()
+            m.addAction("Delete login…", lambda: app.delete_login(login))
+        elif key[0] == "group" and key[1]:
+            m.addAction(f"Rename {names[key[1]]}…", lambda: self.rename_group(key[1]))
+            m.addAction(f"Ungroup its logins", lambda: app.rename_group(key[1], ""))
+        else:
+            return
+        m.exec(e.globalPosition().toPoint())
+
+    def new_group(self, login):
+        name = NameBox.ask(self.app, self.book, "New group",
+                           f"Put {(login.get('site') or '').strip() or 'this login'} in a new group called:",
+                           "e.g. Work, Shopping", "Make group")
+        if name:
+            self.app.set_login_group(login, name)
+
+    def rename_group(self, key):
+        old = group_names(self.app.vault["entries"]).get(key, "")
+        name = NameBox.ask(self.app, self.book, "Rename group", f"A new name for {old}:", "group name", "Rename",
+                           start=old)
+        if name:
+            self.app.rename_group(key, name)
+
     def fold(self, key):
         """Close a group's logins away under its heading, or open them again."""
         if self.book.vault_search.strip():
@@ -2042,6 +2438,17 @@ class PasswordListContent(Content):
                        "no matches" if self.book.vault_search.strip() else "nothing saved yet")
         grouped = any(row[0] == "group" for row in self.rows)
         indent = 18 if grouped else 0
+        d = getattr(self, "drag", None)
+        dragging = bool(d and d.get("on"))
+        if dragging and d.get("target") is not None:         # the group it'll go into
+            ks = [self.LIST_K + i for i, row in enumerate(self.rows)
+                  if (row[0] == "group" and row[1] == d["target"]) or (row[0] == "login" and group_key(row[1]) == d["target"])]
+            if ks:
+                box = QRectF(pg.x0 - 8, pg.row_top(min(ks)) - self.scroll + 3, pg.x1 - pg.x0 + 16,
+                             pg.row_top(max(ks) + 1) - pg.row_top(min(ks)) - 1)
+                p.setBrush(qc(T.select, 90))
+                p.setPen(QPen(T.red, 1.4, Qt.PenStyle.DashLine))
+                p.drawRoundedRect(box, 5, 5)
         searching = bool(self.book.vault_search.strip())
         for i, row in enumerate(self.rows):
             k = self.LIST_K + i
@@ -2083,6 +2490,21 @@ class PasswordListContent(Content):
             p.setFont(f.hand_small)
             p.setPen(T.pencil)
             p.drawText(QPointF(pg.x1 - uw, y), user)
+        if dragging and "pos" in d:                          # the login, held under the pointer
+            e = next((x for x in app.vault["entries"] if x["id"] == d["id"]), None)
+            if e:
+                label = (e.get("site") or "").strip() or "untitled"
+                w = fm.horizontalAdvance(label) + 24
+                r = QRectF(d["pos"].x() + 14, d["pos"].y() + 8, w, pg.L)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(0, 0, 0, 40))
+                p.drawRoundedRect(r.translated(2, 3), 5, 5)
+                p.setBrush(T.paper_light)
+                p.setPen(QPen(qc(T.ink, 110), 1))
+                p.drawRoundedRect(r, 5, 5)
+                p.setFont(f.hand)
+                p.setPen(T.ink)
+                p.drawText(r, CENTER, label)
 
 
 class PasswordDetailContent(Content):
@@ -2245,6 +2667,7 @@ class SettingsContent(Content):
                ("margin", "Margin line", "the line down the side of each page"),
                ("title_page", "Title page", "the “My Journal” page at the front"),
                ("newest_first", "Flip the book", "newest first, and pages turn the other way"),
+               ("time_stamps", "Time stamps", "the time, as you start writing on today's page"),
                ("typing_sounds", "Typing sounds", "a soft clack of keys as you write"),
                ("page_sound", "Page turn sound", "a papery swish when a page turns")]
     if Autostart.available:
@@ -2886,6 +3309,7 @@ class BookWindow(QWidget):
         for key, step in (("PgUp", -1), ("PgDown", 1)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(lambda: self.app.open_find())
         self.render_spread()
 
     # -- page numbers
@@ -2913,6 +3337,41 @@ class BookWindow(QWidget):
         if self.newest_first():
             return dt.date.today() - dt.timedelta(days=page_no - 1)
         return self.start + dt.timedelta(days=page_no - 1)
+
+    def page_of(self, d):
+        """The page number a date is on (below 1: not in the book)."""
+        return (dt.date.today() - d).days + 1 if self.newest_first() else (d - self.start).days + 1
+
+    def go_to(self, d, sel=None):
+        """Turn to a date's page, and select some of what's written there (a search match), or go to its end."""
+        target = self.spread_for(d)
+
+        def show():
+            for page in (self.left, self.right):
+                c = page.content
+                if isinstance(c, JournalContent) and c.date == d:
+                    ed = c.edit
+                    ed.setFocus()
+                    cur = ed.textCursor()
+                    if sel:
+                        n = len(ed.toPlainText())
+                        cur.setPosition(min(sel[0], n))
+                        cur.setPosition(min(sel[1], n), QTextCursor.MoveMode.KeepAnchor)
+                    else:
+                        cur.movePosition(QTextCursor.MoveOperation.End)
+                    ed.setTextCursor(cur)
+                    ed.ensureCursorVisible()
+
+        if self.mode == "journal" and self.spread == target:
+            show()
+            return
+        d_ = -1 if self.mode != "journal" else (1 if target > self.spread else -1)
+
+        def change():
+            self.mode = "journal"
+            self.spread = target
+
+        self.flip(d_, change, after=show)
 
     def spread_for(self, d):
         if self.newest_first():
@@ -3962,6 +4421,21 @@ class ConfirmBox(NotePaper, QDialog):
         return False                                # let Tab switch between the two answers
 
 
+def paper_menu(app, parent):
+    """A right-click menu drawn like the journal's paper."""
+    T, m = app.T, QMenu(parent)
+    m.setFont(app.fonts.hand)
+    m.setStyleSheet(
+        f"QMenu {{ background: {T.paper_light.name()}; color: {T.ink.name()};"
+        f" border: 1px solid {qc(T.ink, 90).name(QColor.NameFormat.HexArgb)}; border-radius: 4px; padding: 4px; }}"
+        f" QMenu::item {{ padding: 4px 22px 4px 22px; border-radius: 3px; }}"
+        f" QMenu::item:selected {{ background: {T.select.name()}; color: {T.ink.name()}; }}"
+        f" QMenu::item:disabled {{ color: {T.pencil.name()}; }}"
+        f" QMenu::separator {{ height: 1px; background: {qc(T.ink, 50).name(QColor.NameFormat.HexArgb)}; margin: 4px 8px; }}"
+        f" QMenu::indicator {{ width: 12px; left: 6px; }}")
+    return m
+
+
 class PasswordBox(ConfirmBox):
     """A ConfirmBox with password boxes written onto the paper. check(values) returns a problem to
     show, or None to close; the box stays open until the answer is right or it's cancelled."""
@@ -4048,6 +4522,173 @@ class PasswordBox(ConfirmBox):
 
 
 # ---------------------------------------------------------------- sounds
+
+class FindBox(ConfirmBox):
+    """Find in your journal: words, a time, a date or a page; pick a result to turn to it."""
+    W, ROWS, ROW_H = 560, 7, 50
+
+    def __init__(self, app, parent):
+        super().__init__(app, parent, "Find in your journal",
+                         "Words, a time (9pm, 21:30, morning), a date (14 Dec, yesterday) or a page (page 12).",
+                         None, "Close")
+        self.field = PaperLineEdit(self, app, placeholder="search…")
+        self.field.installEventFilter(self)
+        self.field.textChanged.connect(self.search)
+        r = self.paper()
+        self.field.place(r.left() + self.PAD + 22, self.field_baseline(), r.width() - 2 * self.PAD - 22)
+        self.results, self.sel, self.top, self.row_hover, self.chosen = [], 0, 0, None, None
+        self.search("")
+
+    def extra_height(self):
+        return 52 + self.ROWS * self.ROW_H
+
+    def field_baseline(self):
+        return self.paper().top() + self.body_top + self.text_h + 30
+
+    def row_rect(self, i):
+        r = self.paper()
+        return QRectF(r.left() + self.PAD - 10, self.field_baseline() + 20 + i * self.ROW_H,
+                      r.width() - 2 * self.PAD + 20, self.ROW_H - 4)
+
+    def search(self, text):
+        self.results = search_journal(self.app, text)
+        self.sel = next((i for i, x in enumerate(self.results) if x["kind"] != "none"), 0)
+        self.top = 0
+        self.update()
+
+    def row_at(self, pos):
+        for i in range(self.ROWS):
+            if self.top + i < len(self.results) and self.row_rect(i).contains(pos):
+                return self.top + i
+        return None
+
+    def choose(self, i):
+        if 0 <= i < len(self.results) and self.results[i]["kind"] != "none":
+            self.chosen = self.results[i]
+            self.accept()
+
+    def move_sel(self, step):
+        if not self.results:
+            return
+        self.sel = max(0, min(len(self.results) - 1, self.sel + step))
+        if self.sel < self.top:
+            self.top = self.sel
+        elif self.sel >= self.top + self.ROWS:
+            self.top = self.sel - self.ROWS + 1
+        self.update()
+
+    def eventFilter(self, obj, e):
+        if obj is self.field and e.type() == QEvent.Type.KeyPress:
+            k = e.key()
+            if k in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                self.move_sel(1 if k == Qt.Key.Key_Down else -1)
+                return True
+            if k in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+                self.move_sel(self.ROWS if k == Qt.Key.Key_PageDown else -self.ROWS)
+                return True
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.choose(self.sel)
+                return True
+            if k == Qt.Key.Key_Escape:
+                self.reject()
+                return True
+        return super().eventFilter(obj, e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.field.setFocus()
+
+    def wheelEvent(self, e):
+        step = -1 if e.angleDelta().y() > 0 else 1
+        self.top = max(0, min(max(0, len(self.results) - self.ROWS), self.top + step))
+        self.update()
+
+    def mousePressEvent(self, e):
+        i = self.row_at(e.position())
+        if i is not None and e.button() == Qt.MouseButton.LeftButton:
+            self.choose(i)
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        i = self.row_at(e.position())
+        if i != self.row_hover:
+            self.row_hover = i
+            self.update()
+        if i is not None and self.results[i]["kind"] != "none":
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            return
+        super().mouseMoveEvent(e)
+
+    def paint_extra(self, p, r):
+        T, f = self.app.T, self.app.fonts
+        y = self.field_baseline()
+        p.setPen(QPen(T.pencil, 1.6))                 # the magnifying glass, and the line you type on
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        x0 = r.left() + self.PAD
+        p.drawEllipse(QPointF(x0 + 7, y - 8), 6, 6)
+        p.drawLine(QPointF(x0 + 11.5, y - 3.5), QPointF(x0 + 16, y + 1))
+        p.setPen(QPen(qc(T.ink, 170 if self.field.hasFocus() else 90), 1))
+        p.drawLine(QPointF(x0, y + 7), QPointF(r.right() - self.PAD, y + 7))
+        fm, sfm = QFontMetricsF(f.hand), QFontMetricsF(f.hand_small)
+        if not self.results:
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(self.row_rect(0).adjusted(10, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       "nothing found" if self.field.text().strip() else "nothing written yet")
+        for i in range(self.ROWS):
+            n = self.top + i
+            if n >= len(self.results):
+                break
+            res, rr = self.results[n], self.row_rect(i)
+            dead = res["kind"] == "none"
+            if not dead and (n == self.sel or n == self.row_hover):
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qc(T.select, 160 if n == self.sel else 80))
+                p.drawRoundedRect(rr, 5, 5)
+            p.save()
+            p.setClipRect(rr.adjusted(0, 0, -4, 0))
+            x, y1, y2 = rr.left() + 10, rr.top() + 20, rr.top() + 41
+            info = res["info"]
+            iw = sfm.horizontalAdvance(info)
+            p.setFont(f.hand)
+            p.setPen(T.pencil if dead else T.red if res["kind"] == "go" else T.ink)
+            p.drawText(QPointF(x, y1), fm.elidedText(res["title"], Qt.TextElideMode.ElideRight, rr.width() - iw - 34))
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(rr.right() - 10 - iw, y1), info)
+            pre, hit, post = res["snip"]
+            for part, color in ((pre, T.pencil), (hit, T.red), (post, T.pencil)):
+                if part:
+                    p.setPen(color)
+                    p.drawText(QPointF(x, y2), part)
+                    x += sfm.horizontalAdvance(part)
+            p.restore()
+        more = len(self.results) - self.ROWS
+        if more > 0:
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            shown = f"{self.top + 1}–{min(len(self.results), self.top + self.ROWS)} of {len(self.results)}, scroll for more"
+            p.drawText(QPointF(r.left() + self.PAD, r.bottom() - 36), shown)
+
+
+class NameBox(PasswordBox):
+    """One line to type a name into (a new group's), letters showing."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        for ed in self.fields:
+            ed.setEchoMode(QLineEdit.EchoMode.Normal)
+
+    @classmethod
+    def ask(cls, app, parent, title, text, hint, yes, start=""):
+        def check(values):
+            return None if values[0].strip() else "Type a name first."
+        box = cls(app, parent, title, text, [hint], check, yes)
+        box.fields[0].setText(start)
+        box.fields[0].selectAll()
+        return box.values[0].strip() if box.exec() == QDialog.DialogCode.Accepted else None
+
 class Sounds(QObject):
     """Key sounds for typing anywhere in the app, and the swish of a turning page."""
     COPIES = 3            # the same sound can overlap itself when you type fast
@@ -4903,6 +5544,42 @@ class App:
         self.book.render_spread()
         self.book.right.content.focus()
 
+    def open_find(self):
+        """Find in your journal (Ctrl+F), then turn to what's picked."""
+        if not self.book.isVisible() or self.book.flipping:
+            return
+        box = FindBox(self, self.book)
+        if box.exec() == QDialog.DialogCode.Accepted and box.chosen:
+            self.book.go_to(box.chosen["date"], box.chosen.get("sel"))
+
+    def set_login_group(self, e, name):
+        """Put a login in a group ("" takes it out of its group)."""
+        name = (name or "").strip()
+        if name:
+            e["group"] = name
+            self.book.vault_closed.discard(name.casefold())     # open, so you see it land
+        else:
+            e.pop("group", None)
+        self.vault_save()
+        if self.book.vault_sel == e["id"]:
+            self.book.right.set_content(self.book.content_for(self.book.right))
+        left = self.book.left.content
+        if isinstance(left, PasswordListContent):
+            left.rebuild()
+        self.book.left.update()
+
+    def rename_group(self, key, name):
+        """Every login in a group, moved to another name ("" ungroups them)."""
+        for e in self.vault["entries"]:
+            if group_key(e) == key:
+                if name.strip():
+                    e["group"] = name.strip()
+                else:
+                    e.pop("group", None)
+        self.book.vault_closed.discard(key)
+        self.vault_save()
+        self.book.render_spread()
+
     def delete_login(self, e):
         name = (e.get("site") or "").strip() or "This login"
         if not ConfirmBox.ask(self, self.book, "Delete this login?",
@@ -5462,7 +6139,7 @@ class App:
         e = self.autofill_same_user(host, user, password)
         updated = e is not None
         if e is None:
-            e = {"id": new_id(), "site": site, "user": user, "password": password,
+            e = {"id": new_id(), "site": Autofill.site_name(host), "user": user, "password": password,
                  "url": f"{parts.scheme}://{parts.netloc}", "notes": ""}
             self.vault["entries"].append(e)
         elif e.get("password") == password and (e.get("user") or "").strip():
