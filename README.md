@@ -89,7 +89,10 @@ Type on the "add a task…" line and press Enter. Click a box to tick a task off
 - **Editing:** click a task's words to change them (Enter keeps the change, Esc leaves it as it was). Double-click a crossed-off task to change it.
 - **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**) and **Delete**.
 - **Deleting:** **Delete** in that menu, or the × at the end of a task's line when you point at it. It always asks first.
-- **Crossed-off tasks are kept for good**, with when you did them, so the Done page is a record of what you've got done. Nothing clears them except **clear crossed-off tasks** at the end of the list, which asks first too.
+- **Search:** type on the **search…** line at the top of the To-Do page. Both pages show only the tasks with every word you typed: the ones still to do, and the crossed-off ones opposite (or the archived ones, if the archive is open). Esc clears it.
+- **Archive:** crossed-off tasks are kept for good, with when you did them, until you archive or clear them. **archive crossed-off tasks**, under the Done list, puts them all away in the archive, and right-click → **Archive** puts away just one. **the archive (12) ›** opens it, on the Done page, where right-click → **Back to Done** brings one back and **‹ back to Done** goes back. Ticking an archived task's box again puts it back on your to-do list.
+- **Clearing:** **clear crossed-off tasks** deletes what's on the Done page (not the archive), and **empty the archive** deletes the archive. Both ask first.
+- **Scrolling:** a long list scrolls with the mouse wheel, and a scroll bar down the page's outer edge shows where you are. Drag it, or click it to jump.
 
 ### Sticky notes
 
