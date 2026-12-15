@@ -1,7 +1,7 @@
 ; Inno Setup script for My Journal, styled like the journal's Classic theme.
 ; Build it with build.ps1, which makes the files it needs first.
 #ifndef AppVersion
-  #define AppVersion "1.2.7"
+  #define AppVersion "1.2.8"
 #endif
 #define AppExe "my-journal.exe"
 
@@ -70,6 +70,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Chromium\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey
+Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey
 ; the journal and backup files: book icon, "My Journal" in Explorer's Type column (removed on uninstall)
 Root: HKA; Subkey: "Software\Classes\.myjournal"; ValueType: string; ValueName: ""; ValueData: "MyJournal.File"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\MyJournal.File"; ValueType: string; ValueName: ""; ValueData: "My Journal"; Flags: uninsdeletekey

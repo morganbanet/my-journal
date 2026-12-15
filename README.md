@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.7.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.8.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,14 +79,14 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.2.7_amd64.deb
+sudo apt install ./my-journal_1.2.8_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
 - Your journal is kept in `~/.local/share/my-journal/journal.dat`. It's encrypted with a key of its own, kept in your desktop's keyring (GNOME Keyring or KWallet). Without a keyring, the key goes in `~/.local/share/my-journal-keys/`, readable only by your account.
 - **Start when you log in** (in Settings) adds `~/.config/autostart/my-journal.desktop`.
 - Your journal's password and a folder you choose work just as on Windows, and the files are the same: a journal kept in a synced folder opens on both Windows and Linux.
-- The **browser autofill** works with Chrome, Chromium, Brave, Edge and Vivaldi installed the usual way (not as a Snap or Flatpak, which can't start helper programs). My Journal tells each browser where its helper is when it starts.
+- The **browser autofill** works with Chrome, Chromium, Brave, Edge and Vivaldi installed the usual way (not as a Snap or Flatpak, which can't start helper programs), and with Firefox, including Ubuntu's Firefox Snap (the desktop asks once whether Firefox may start My Journal's helper). My Journal tells each browser where its helper is when it starts.
 - Windows' handwriting fonts can't be shared, so on Linux the book is written in free lookalikes that come with it: Patrick Hand, Dancing Script and Gelasio (see `fonts/`).
 - The system tray needs a desktop that has one: KDE, Cinnamon, Xfce and MATE do; on GNOME, add the *AppIndicator* extension. Without a tray, closing the book quits the app once no sticky notes are out.
 - On Wayland desktops it runs through XWayland, so the book and your sticky notes stay where you put them.
@@ -162,9 +162,11 @@ The **Passwords** tab keeps your logins: site, username, password, website, grou
 
 ### Filling logins in your browser
 
-With My Journal's extension in Chrome (or Brave, Opera, Edge or another Chromium browser), signing in to a site you've saved a login for brings up a **My Journal** card in the middle of the page: **Fill in your login?** Click your username and it fills in the username and password. The card is drawn on the same note paper as the journal's own boxes, in whichever theme the journal is wearing (Classic's paper clip, Rustic's torn parchment and brass tack, the Café's washi tape).
+With My Journal's extension in Chrome, Edge, Brave, Vivaldi, Chromium or Firefox, signing in to a site you've saved a login for brings up a **My Journal** card in the middle of the page: **Fill in your login?** Click your username and it fills in the username and password. The card is drawn on the same note paper as the journal's own boxes, in whichever theme the journal is wearing (Classic's paper clip, Rustic's torn parchment and brass tack, the Café's washi tape).
 
-**Setting it up (once):** on the Passwords tab, choose **fill logins in your browser**. It copies `chrome://extensions` for you and opens the extension's folder. In the browser, paste that into the address bar, turn on **Developer mode** (top right), choose **Load unpacked** and pick that folder. It isn't on the Chrome Web Store, so it's added this way. Chrome may remind you that developer-mode extensions are on; that's expected.
+**Setting it up:** on the Passwords tab, choose **fill logins in your browser**, then the browser you want (My Journal lists the ones on your computer) and **Open** it. The browser opens at its extensions page, with what to pick already copied for you:
+- **Chrome, Edge, Brave, Vivaldi or Chromium** (once): turn on **Developer mode** (top right; on the left in Edge), click **Load unpacked**, paste into the folder box and choose **Select Folder**. The extension isn't in the browsers' web stores, so it's added this way. The browser may remind you that developer-mode extensions are on; that's expected.
+- **Firefox**: click **Load Temporary Add-on**, paste into the file name box and press Enter. Firefox only keeps add-ons that Mozilla has checked, so this one stays until Firefox closes. After that, add it again the same way.
 
 - **My Journal has to be running** (in the tray is fine). If it isn't, nothing shows.
 - **Locked?** The card says so and offers **Unlock**. My Journal then asks for your journal's password, and the card shows your logins. Unlocked from the browser while the book is closed, Passwords lock again after 5 minutes without a fill.

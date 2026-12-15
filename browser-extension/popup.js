@@ -193,7 +193,7 @@ function render(r) {
 }
 
 (async () => {
-  theme = (await chrome.storage.local.get("theme")).theme || null;
+  theme = (await (globalThis.browser || chrome).storage.local.get("theme")).theme || null;   // (Firefox: `browser`)
   dress();
   page("Your logins", el("div", "small", "Asking My Journal…"));
   const r = await send({ type: "settings" });   // is My Journal there? (says nothing about your logins)

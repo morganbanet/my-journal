@@ -20,13 +20,14 @@ import time
 import uuid
 import zlib
 import secrets
+import shutil
 import string
 import hashlib
 import hmac
 import base64
 import ctypes
 
-from PySide6.QtCore import QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, Signal, QElapsedTimer, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QAbstractAnimation, QEasingCurve, QLocale, QTime
+from PySide6.QtCore import QProcess, QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, Signal, QElapsedTimer, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QAbstractAnimation, QEasingCurve, QLocale, QTime
 from PySide6.QtGui import (QDesktopServices, QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
@@ -42,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -142,6 +143,16 @@ class Autofill:
     (autofill_host.py, my-journal-autofill.exe when installed), which talks to this app over a local pipe."""
     HOST = "com.myjournal.autofill"
     EXTENSION_ID = "pafdhmmohmjpkfbmonfjoakjpefjopdo"      # fixed by the "key" in the extension's manifest
+    FIREFOX_ID = "autofill@my-journal.app"                 # its id in Firefox (manifest.firefox.json)
+    FIREFOX_REG_KEY = r"Software\Mozilla\NativeMessagingHosts"
+    XPI = "my-journal-autofill-firefox.xpi"
+    # the browsers it can be added to: (key, name, its extensions page, its programs on Windows / Linux)
+    BROWSERS = [("chrome", "Chrome", "chrome://extensions", ["chrome.exe"], ["google-chrome", "google-chrome-stable"]),
+                ("edge", "Edge", "edge://extensions", ["msedge.exe"], ["microsoft-edge", "microsoft-edge-stable"]),
+                ("brave", "Brave", "brave://extensions", ["brave.exe"], ["brave-browser", "brave"]),
+                ("vivaldi", "Vivaldi", "vivaldi://extensions", ["vivaldi.exe"], ["vivaldi", "vivaldi-stable"]),
+                ("chromium", "Chromium", "chrome://extensions", [], ["chromium", "chromium-browser"]),
+                ("firefox", "Firefox", "about:debugging#/runtime/this-firefox", ["firefox.exe"], ["firefox"])]
     # where Chrome, Edge and Chromium look for helper programs (Brave, Opera and Vivaldi use Chrome's)
     REG_KEYS = [r"Software\Google\Chrome\NativeMessagingHosts",
                 r"Software\Chromium\NativeMessagingHosts",
@@ -187,32 +198,126 @@ class Autofill:
         return bat
 
     @classmethod
+    def host_manifests(cls, folder):
+        """What tells each kind of browser about the helper: (Chromium's, Firefox's), as JSON bytes. Firefox
+        names the extension by its id where Chromium browsers give its address."""
+        base = {"name": cls.HOST, "description": "My Journal autofill", "path": cls.helper_command(folder), "type": "stdio"}
+        chromium = dict(base, allowed_origins=[f"chrome-extension://{cls.EXTENSION_ID}/"])
+        firefox = dict(base, allowed_extensions=[cls.FIREFOX_ID])
+        return json.dumps(chromium, indent=1).encode("utf-8"), json.dumps(firefox, indent=1).encode("utf-8")
+
+    @staticmethod
+    def firefox_host_dirs(home=None):
+        """Where Firefox on Linux looks for helpers: ~/.mozilla (Firefox installed the usual way, and the Snap,
+        which asks the desktop to start the helper for it), and the Snap's own copy of it."""
+        home = home or os.path.expanduser("~")
+        out = [os.path.join(home, ".mozilla", "native-messaging-hosts")]
+        if os.path.isdir(os.path.join(home, "snap", "firefox")):
+            out.append(os.path.join(home, "snap", "firefox", "common", ".mozilla", "native-messaging-hosts"))
+        return out
+
+    @classmethod
+    def has_firefox_linux(cls, home=None):
+        home = home or os.path.expanduser("~")
+        return bool(shutil.which("firefox")) or os.path.isdir(os.path.join(home, ".mozilla")) or \
+            os.path.isdir(os.path.join(home, "snap", "firefox"))
+
+    @classmethod
     def register(cls, folder):
         """Tell the browsers where the helper is. Done at every start, so it follows the app if it moves."""
         if not cls.managed:
             return False
         try:
             os.makedirs(folder, exist_ok=True)
+            chromium, firefox = cls.host_manifests(folder)
             manifest = os.path.join(folder, cls.HOST + ".json")
-            body = json.dumps({
-                "name": cls.HOST, "description": "My Journal autofill", "path": cls.helper_command(folder),
-                "type": "stdio", "allowed_origins": [f"chrome-extension://{cls.EXTENSION_ID}/"]}, indent=1).encode("utf-8")
-            write_file(manifest, body)
+            write_file(manifest, chromium)
             if not IS_WIN:
                 config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
                 for browser in cls.LINUX_DIRS:
                     if os.path.isdir(os.path.join(config, browser)):       # only the browsers you have
                         hosts = os.path.join(config, browser, "NativeMessagingHosts")
                         os.makedirs(hosts, exist_ok=True)
-                        write_file(os.path.join(hosts, cls.HOST + ".json"), body)
+                        write_file(os.path.join(hosts, cls.HOST + ".json"), chromium)
+                if cls.has_firefox_linux():
+                    for hosts in cls.firefox_host_dirs():
+                        os.makedirs(hosts, exist_ok=True)
+                        write_file(os.path.join(hosts, cls.HOST + ".json"), firefox)
                 return True
             import winreg
+            ff_manifest = os.path.join(folder, "firefox", cls.HOST + ".json")
+            os.makedirs(os.path.dirname(ff_manifest), exist_ok=True)
+            write_file(ff_manifest, firefox)
             for key in cls.REG_KEYS:
                 with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + "\\" + cls.HOST) as k:
                     winreg.SetValueEx(k, "", 0, winreg.REG_SZ, manifest)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, cls.FIREFOX_REG_KEY + "\\" + cls.HOST) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, ff_manifest)
             return True
         except OSError:
             return False
+
+    @classmethod
+    def firefox_package(cls, folder):
+        """The extension for Firefox, as one file to load: the same scripts, with Firefox's manifest."""
+        import io, zipfile
+        src = cls.extension_dir()
+        out = os.path.join(folder, cls.XPI)
+        os.makedirs(folder, exist_ok=True)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, dirs, files in os.walk(src):
+                dirs.sort()
+                for name in sorted(files):
+                    full = os.path.join(root, name)
+                    rel = os.path.relpath(full, src).replace(os.sep, "/")
+                    if rel in ("manifest.json", "manifest.firefox.json"):
+                        continue
+                    info = zipfile.ZipInfo(rel, (2020, 1, 1, 0, 0, 0))    # (the same file each time, for the same scripts)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    z.writestr(info, open(full, "rb").read())
+            info = zipfile.ZipInfo("manifest.json", (2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, open(os.path.join(src, "manifest.firefox.json"), "rb").read())
+        data = buf.getvalue()
+        try:
+            if open(out, "rb").read() == data:       # already made (Firefox may even have it open): leave it be
+                return out
+        except OSError:
+            pass
+        write_file(out, data)
+        return out
+
+    @classmethod
+    def browsers(cls):
+        """The browsers on this computer it can be added to: [(key, name, extensions page, program)]."""
+        out = []
+        for key, name, page, win, linux in cls.BROWSERS:
+            exe = None
+            if IS_WIN:
+                for prog in win:
+                    exe = cls.windows_program(prog)
+                    if exe:
+                        break
+            else:
+                exe = next((shutil.which(prog) for prog in linux if shutil.which(prog)), None)
+            if exe:
+                out.append((key, name, page, exe))
+        return out
+
+    @staticmethod
+    def windows_program(prog):
+        """Where Windows says a program is (its "App Paths" entry), if it's installed."""
+        import winreg
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths" + "\\" + prog) as k:
+                    path = winreg.QueryValueEx(k, "")[0].strip('"')
+                    if path and os.path.exists(path):
+                        return path
+            except OSError:
+                pass
+        return None
 
     @staticmethod
     def host_of(url):
@@ -2029,10 +2134,13 @@ class Content:
     def bar_shown(self):
         return self.scrollbar and self.max_scroll > 0
 
+    BAR_W = 4
+
     def bar_track(self):
+        """Where the scroll bar runs: just inside the page's outer edge, past the ends of the ruled lines."""
         pg = self.page
-        x = pg.x1 + 13 if pg.side == "right" else pg.x0 - 30
-        return QRectF(x, pg.ty - 6, 6, pg.h - pg.ty - 22)
+        x = pg.w - 9 - self.BAR_W / 2 if pg.side == "right" else 7 - self.BAR_W / 2
+        return QRectF(x, pg.ty - 6, self.BAR_W, pg.h - pg.ty - 22)
 
     def bar_thumb(self):
         tr = self.bar_track()
@@ -2056,20 +2164,12 @@ class Content:
     def paint_scrollbar(self, p):
         if not self.bar_shown():
             return
-        T = self.T                                  # a strip of the cover's leather, stitched, in a groove
+        T = self.T                                  # just a slim pencil-grey bar: no groove behind it
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(qc(T.page_line, 70))
-        tr = self.bar_track()
-        p.drawRoundedRect(tr, 3, 3)
+        r = self.BAR_W / 2
         active = self.bar_drag is not None or self.bar_hover
-        th = self.bar_thumb()
-        p.setBrush(T.leather if active else qc(T.leather_light, 225))
-        p.setPen(QPen(qc(T.edge, 90), 0.8))
-        p.drawRoundedRect(th, 3, 3)
-        pen = QPen(qc(T.stitch, 230), 1.0)
-        pen.setDashPattern([2.5, 2.0])
-        p.setPen(pen)
-        p.drawLine(QPointF(th.center().x(), th.top() + 4), QPointF(th.center().x(), th.bottom() - 4))
+        p.setBrush(qc(T.pencil, 235 if active else 165))
+        p.drawRoundedRect(self.bar_thumb(), r, r)
 
     def press(self, e):
         pos = e.position()
@@ -3891,8 +3991,10 @@ class ScrollingRows(Content):
         return 0
 
     def fit(self):
-        pg = self.page
-        self.max_scroll = max(0.0, pg.rule_y(self.row_count()) + 14 - (pg.h - 34))
+        """How far it scrolls: just enough to bring the last row's writing up into view (none if it all fits)."""
+        pg, n = self.page, self.row_count()
+        bottom = pg.baseline(n - 1) + 8 if n else 0          # (the foot of the last row's letters)
+        self.max_scroll = max(0.0, bottom - (pg.h - 18))
         self.scroll = min(self.scroll, self.max_scroll)
 
     def at(self, pos):
@@ -6900,6 +7002,67 @@ class ConfirmBox(NotePaper, QDialog):
         return False                                # let Tab switch between the two answers
 
 
+class ChoiceBox(ConfirmBox):
+    """A question with a few answers: a button for each (wrapping onto more rows if need be), and Close."""
+    ROW = 46
+
+    def __init__(self, app, parent, title, text, choices, no="Close"):
+        super().__init__(app, parent, title, text, None, no)
+        self.choices = [k for k, _ in choices]
+        self.labels = dict(choices, no=no)
+        self.choice = None
+        self.focus_key = self.choices[0] if self.choices else "no"
+        self.rows = self.layout_choices()
+        self.H += len({round(r.top()) for r in self.rows.values()}) * self.ROW
+        self.setFixedSize(self.W + 2 * self.M, self.H + 2 * self.M)
+        host = (parent.book_frame() if hasattr(parent, "book_frame") else parent.frameGeometry()) \
+            if parent and parent.isVisible() else QGuiApplication.primaryScreen().availableGeometry()
+        self.move(host.center() - self.rect().center())
+
+    def layout_choices(self):
+        """Where each answer's button goes, under the words: left to right, onto a new row when full."""
+        fm = QFontMetricsF(self.app.fonts.hand)
+        left, right = self.M + self.PAD, self.M + self.W - self.PAD
+        x, y, out = left, self.M + self.body_top + self.text_h + 22, {}
+        for key in self.choices:
+            w = fm.horizontalAdvance(self.labels[key]) + 34
+            if x > left and x + w > right:
+                x, y = left, y + self.ROW
+            out[key] = QRectF(x, y, w, 34)
+            x += w + 12
+        return out
+
+    def buttons(self):
+        rows = getattr(self, "rows", {})
+        return list(rows.items()) + [b for b in super().buttons() if b[0] == "no"]
+
+    def pick(self, key):
+        if key in self.choices:
+            self.choice = key
+            self.accept()
+        elif key == "no":
+            self.reject()
+
+    def mousePressEvent(self, e):
+        key = self.button_at(e.position())
+        if key:
+            self.pick(key)
+        elif e.button() == Qt.MouseButton.LeftButton and self.windowHandle():
+            self.windowHandle().startSystemMove()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        order = self.choices + ["no"]
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.pick(self.focus_key)
+        elif k in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Left, Qt.Key.Key_Right):
+            step = -1 if k in (Qt.Key.Key_Backtab, Qt.Key.Key_Left) else 1
+            self.focus_key = order[(order.index(self.focus_key) + step) % len(order)]
+            self.update()
+        elif k == Qt.Key.Key_Escape:
+            self.reject()
+
+
 def paper_menu(app, parent):
     """A right-click menu drawn like the journal's paper."""
     T, m = app.T, QMenu(parent)
@@ -8816,16 +8979,44 @@ class App:
             self.vault_lock()
 
     def autofill_setup(self):
-        folder = Autofill.extension_dir()
-        QApplication.clipboard().setText("chrome://extensions")
-        if ConfirmBox.ask(self, self.book, "Fill logins in your browser",
-                          "Add My Journal to your browser once:\n"
-                          "1. Paste chrome://extensions into the address bar (it's copied for you).\n"
-                          "2. Turn on Developer mode, top right.\n"
-                          "3. Choose Load unpacked, and pick the folder that opens.\n"
-                          "After that, signing in to a site you've a login for, My Journal offers to fill it in.",
-                          yes="Open the folder", no="Close"):
-            open_folder(folder)
+        """Add the extension to a browser: pick one of the browsers on this computer, and My Journal opens
+        it at the right page with what to pick already copied, so it's a click or two there."""
+        title = "Fill logins in your browser"
+        found = Autofill.browsers()
+        if not found:
+            ConfirmBox.tell(self, self.book, title,
+                            "My Journal can fill logins in Chrome, Edge, Brave, Vivaldi, Chromium and Firefox, "
+                            "but none of them is installed here.", ok="Close")
+            return
+        box = ChoiceBox(self, self.book, title, "Which browser should My Journal fill your logins in?",
+                        [(key, name) for key, name, _, _ in found])
+        if box.exec() != QDialog.DialogCode.Accepted or not box.choice:
+            return
+        key, name, page, exe = next(b for b in found if b[0] == box.choice)
+        if key == "firefox":
+            try:
+                path = Autofill.firefox_package(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)), "autofill"))
+            except OSError:
+                ConfirmBox.tell(self, self.book, title, "My Journal couldn't make the extension for Firefox.", ok="Close")
+                return
+            steps = ("Firefox only keeps extensions that Mozilla has checked, so My Journal's is added for as "
+                     "long as Firefox stays open:\n"
+                     "1. On the page that opens, click Load Temporary Add-on.\n"
+                     "2. Paste into the file name box (the file is copied for you) and press Enter.\n"
+                     "After Firefox restarts, come back here to add it again.")
+        else:
+            path = Autofill.extension_dir()
+            steps = (f"Add My Journal to {name} once:\n"
+                     "1. On the page that opens, turn on Developer mode"
+                     + (" (on the left)" if key == "edge" else " (top right)") + ".\n"
+                     "2. Click Load unpacked.\n"
+                     "3. Paste into the folder box (the folder is copied for you) and choose Select Folder.\n"
+                     f"After that, signing in to a site you've a login for, My Journal offers to fill it in.")
+        if ConfirmBox.ask(self, self.book, f"My Journal in {name}", steps, yes=f"Open {name}", no="Close"):
+            QApplication.clipboard().setText(path)
+            if not QProcess.startDetached(exe, [page]):
+                ConfirmBox.tell(self, self.book, title, f"My Journal couldn't open {name}. Open it yourself, and "
+                                f"go to {page} there.", ok="Close")
 
     def quit(self):
         self.save_now()

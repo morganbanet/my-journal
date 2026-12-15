@@ -1,6 +1,8 @@
 // Passes the login card's requests to the My Journal app, through its small helper program.
 // The page's address always comes from the browser (sender.url), never from the page itself.
 const HOST = "com.myjournal.autofill";
+// Firefox's API that returns promises is `browser` (its `chrome` takes callbacks); Chrome's `chrome` returns them itself.
+const api = globalThis.browser || chrome;
 const TYPES = new Set(["query", "unlock", "fill"]);
 const CAPTURE_MS = 3 * 60 * 1000;           // how long a sign-in waits to be offered for saving
 const USER_MS = 5 * 60 * 1000;
@@ -44,7 +46,15 @@ function askApp(req) {
 
 // A sign-in just sent, kept per tab in the browser's memory only (never written to disk), until it's
 // offered for saving on the page that follows, turned down, or a few minutes pass.
-const store = chrome.storage.session;
+const store = (api.storage && api.storage.session) || memoryStore();
+function memoryStore() {                     // (a browser without session storage: kept in this page's memory)
+  const m = new Map();
+  return {
+    async get(k) { return m.has(k) ? { [k]: m.get(k) } : {}; },
+    async set(o) { for (const [k, v] of Object.entries(o)) m.set(k, v); },
+    async remove(ks) { for (const k of [].concat(ks)) m.delete(k); },
+  };
+}
 async function getKept(name, tabId, ms) {
   const key = `${name}:${tabId}`;
   const v = (await store.get(key))[key];
@@ -120,7 +130,7 @@ async function handle(msg, sender) {
 
 // ---- the menu under the toolbar button (popup.html): all your logins, and the setting
 async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   return tab || null;
 }
 
@@ -163,7 +173,7 @@ async function handleMenu(msg) {
       if (!tab) return { error: "no-tab" };
       await askApp({ type: "menu-open", pass: await menuPass() });   // Passwords open for the fill
       try {
-        return await chrome.tabs.sendMessage(tab.id, { type: "fill-now", id: String(msg.id || "") }, { frameId: 0 });
+        return await api.tabs.sendMessage(tab.id, { type: "fill-now", id: String(msg.id || "") }, { frameId: 0 });
       } catch (e) {
         return { error: "no-form" };
       }
