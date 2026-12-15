@@ -2360,7 +2360,7 @@ def todo_menu(content, t, edit, e):
         m.addAction("Clear ticked-off shopping", book.clear_shopping)
     if t["done"]:
         if t.get("archived"):
-            m.addAction("Back to Done", lambda: book.archive_todo(t, False))
+            m.addAction("Back to the To-Do page", lambda: book.archive_todo(t, False))
         else:
             m.addAction("Archive", lambda: book.archive_todo(t, True))
             if sum(1 for x in book.app.store.todos if x["done"] and not x.get("archived")) > 1:
@@ -2460,7 +2460,7 @@ class TodoContent(Content):
         """self.rows: (task, k, lines, section); self.heads[section] = heading's row; self.new_ks[section] = its
         "add a task…" row. Today first, then a gap, then Soon."""
         pg = self.page
-        todo = [t for t in self.app.store.todos if not t["done"]]
+        todo = [t for t in self.app.store.todos if not t.get("archived")]   # crossed-off ones stay, crossed out
         self.rows, self.heads, self.new_ks, k = [], {}, {}, 0
         for i, (key, _) in enumerate(PAGE_SECTIONS):
             if i:
@@ -2474,6 +2474,13 @@ class TodoContent(Content):
             self.new_ks[key] = k
             k += 1
         self.new_k = self.new_ks["today"]
+        self.links = []                                    # under the lists, once something's crossed off
+        if any(t["done"] for t, *_ in self.rows):
+            self.links = [("archive crossed-off tasks", ("archive", None), self.book.archive_done),
+                          ("clear crossed-off tasks", ("clear", None), self.book.clear_done)]
+            k += 1
+        self.link_k = k
+        k += len(self.links)
         self.max_scroll = max(0.0, pg.rule_y(k + 1) - (pg.h - 30))
         self.scroll = min(self.scroll, self.max_scroll)
         self.place()
@@ -2501,7 +2508,15 @@ class TodoContent(Content):
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]),
                         lambda t=t: self.book.delete_todo(t)))
         out.append((self.find_rect(), ("find", None), self.app.open_find))
+        for r, key, action in self.link_rects():
+            out.append((r, key, action))
         return out
+
+    def link_rects(self):
+        pg, sfm = self.page, QFontMetricsF(self.f.hand_small)
+        return [(QRectF(pg.x0, pg.baseline(self.link_k + i) - self.scroll - sfm.ascent() - 2,
+                        sfm.horizontalAdvance(text) + 4, sfm.height() + 4), key, action)
+                for i, (text, key, action) in enumerate(self.links)]
 
     def find_rect(self):
         w = QFontMetricsF(self.f.hand_small).horizontalAdvance("find") + 22
@@ -2530,7 +2545,7 @@ class TodoContent(Content):
         of that list's other tasks sit above it."""
         note = self.book.shop_note
         at = note.from_book(QPointF(self.page.mapTo(self.book, pos.toPoint())))
-        if note.state != "gone" and note.over(at):           # over the shopping note
+        if note.state != "gone" and note.over(at) and not (self.drag and self.drag["t"]["done"]):  # over the shopping note
             if note.state == "peek":
                 note.pull_out()                              # (just its edge showing: out it comes)
             elif note.anim.state() != QAbstractAnimation.State.Running:
@@ -2599,7 +2614,7 @@ class TodoContent(Content):
             w = self.fm.horizontalAdvance(name)
             p.setPen(QPen(qc(T.red if target else T.ink, 170), 1.3))
             p.drawLine(QPointF(pg.x0, y + 4), QPointF(pg.x0 + w + 6, y + 3))
-            n = sum(1 for r in self.rows if r[3] == key and not r[0].get("got"))
+            n = sum(1 for r in self.rows if r[3] == key and not r[0].get("got") and not r[0]["done"])
             if n:
                 p.setFont(f.hand_small)
                 p.setPen(T.pencil)
@@ -2609,7 +2624,7 @@ class TodoContent(Content):
         for t, k, lines, section in self.rows:
             paint_flash(p, self, t, k, len(lines))
             moving = dragging and self.drag["t"] is t
-            got = section == "shop" and t.get("got")
+            got = (section == "shop" and t.get("got")) or t["done"]
             paint_checkbox(p, T, self.box_rect(k), bool(got), t["id"])
             if self.editing and self.editing[0] is t:
                 continue
@@ -2627,6 +2642,10 @@ class TodoContent(Content):
             if hover_id == t["id"]:
                 p.setPen(T.red if self.hover[0] == "del" else T.faint)
                 p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
+        p.setFont(f.hand_small)
+        for i, (text, key, _) in enumerate(self.links):       # archive / clear the crossed-off ones
+            p.setPen(shade(T.red, .8) if self.hover == key else T.red)
+            p.drawText(QPointF(pg.x0, pg.baseline(self.link_k + i) - self.scroll), text)
         p.setFont(f.hand)
         p.setPen(T.pencil)
         for key in self.new_ks:
@@ -2689,7 +2708,7 @@ class TodoContent(Content):
 
 
 class DoneContent(Content):
-    """The right page of To-Do: what's crossed off, with when. Or the archive: crossed-off tasks put away."""
+    """The right page of To-Do: the archive, crossed-off tasks put away (with when they were done)."""
     scrollbar = True
 
     def setup(self):
@@ -2704,7 +2723,7 @@ class DoneContent(Content):
 
     def rebuild(self):
         pg, book = self.page, self.book
-        archive = book.todo_archive
+        archive = True                                     # (the right page is the archive)
         done = [t for t in self.app.store.todos if t["done"]]
         self.n_archived = sum(1 for t in done if t.get("archived"))
         shown = sorted((t for t in done if bool(t.get("archived")) == archive),
@@ -2719,23 +2738,9 @@ class DoneContent(Content):
             self.rows.append((t, k, lines, when))
             k += len(lines)
         self.end_k = k
-        # the links under the list: (text, key, action)
-        self.links = []
-        if not self.rows:
-            self.links.append(("nothing archived yet" if archive else "nothing crossed off yet", None, None))
-        if self.rows and not archive:
-            self.links.append(("archive crossed-off tasks", ("archive", None), book.archive_done))
-        if self.rows:
-            self.links.append(("empty the archive", ("empty", None), book.empty_archive) if archive
-                              else ("clear crossed-off tasks", ("clear", None), book.clear_done))
-        # at the top, under the title: the way into the archive (or back out)
-        if archive:
-            self.door = ("‹ back to Done", ("back", None), lambda: book.show_archive(False))
-        elif self.n_archived or self.rows:
-            self.door = ("archive" + (f" ({self.n_archived})" if self.n_archived else ""),
-                         ("open", None), lambda: book.show_archive(True))
-        else:
-            self.door = None
+        # under the list: (text, key, action)
+        self.links = [("empty the archive", ("empty", None), book.empty_archive) if self.rows
+                      else ("nothing archived yet", None, None)]
         self.link_k = k + 1 if self.rows else 0
         self.max_scroll = max(0.0, pg.rule_y(self.link_k + len(self.links) + 1) - (pg.h - 30))
         self.scroll = min(self.scroll, self.max_scroll)
@@ -2752,30 +2757,6 @@ class DoneContent(Content):
 
     def order_text(self):
         return "newest at the top" if self.app.settings.get("todo_newest_first") else "oldest at the top"
-
-    def door_rect(self):
-        """The archive link, on the line under the title (the subtitle sits at the other end of it)."""
-        pg = self.page
-        y = pg.ty - 18 - self.scroll
-        icon = 0 if self.book.todo_archive else 20
-        return QRectF(pg.x0, y - self.sfm.ascent() - 3, icon + self.sfm.horizontalAdvance(self.door[0]) + 4,
-                      self.sfm.height() + 6)
-
-    def paint_door(self, p):
-        T, r = self.T, self.door_rect()
-        ink = shade(T.red, .75) if self.hover == self.door[1] else qc(T.red, 210)
-        x = r.left()
-        if not self.book.todo_archive:              # a little archive box
-            p.setPen(QPen(ink, 1.2))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            cy = r.center().y() + 1
-            p.drawRect(QRectF(x + 1, cy - 6, 13, 3.5))
-            p.drawRect(QRectF(x + 2, cy - 2.5, 11, 8))
-            p.drawLine(QPointF(x + 5.5, cy + .5), QPointF(x + 9.5, cy + .5))
-            x += 20
-        p.setFont(self.f.hand_small)
-        p.setPen(ink)
-        p.drawText(QPointF(x, self.page.ty - 18 - self.scroll), self.door[0])
 
     def start_edit(self, t, k):
         """Change a crossed-off task's words, where it is."""
@@ -2826,8 +2807,6 @@ class DoneContent(Content):
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]), lambda t=t: self.book.delete_todo(t)))
         if len(self.rows) > 1:
             out.append((self.order_rect(), ("order", None), self.book.flip_todo_order))
-        if self.door:
-            out.append((self.door_rect(), self.door[1], self.door[2]))
         for i, (text, key, action) in enumerate(self.links):
             if key:
                 y = pg.baseline(self.link_k + i) - self.scroll
@@ -2837,14 +2816,9 @@ class DoneContent(Content):
 
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
-        if self.book.todo_archive:
-            pg.paint_header(p, "Archive", "crossed off and put away", self.scroll)
-        else:
-            pg.paint_header(p, "Done", "crossed off", self.scroll)
+        pg.paint_header(p, "Done", "crossed off and put away", self.scroll)
         if len(self.rows) > 1:
             paint_order_link(p, self, self.order_rect(), self.order_text())
-        if self.door:
-            self.paint_door(p)
         pg.draw_rules(p, self.scroll)
         hover_id = self.hover[1] if self.hover else None
         asc = self.fm.ascent()
@@ -4314,7 +4288,6 @@ class BookWindow(QWidget):
         self.flipping = False
         self.todo_drafts = {}       # To-Do: what's typed on Today's and Soon's "add a task" lines
         self.todo_focus = "today"   # ...and which one to go back to
-        self.todo_archive = False   # To-Do: the Done page showing the archive
         self.shop_archive = False   # To-Do: both pages showing the archived shopping lists
         self.shop_flash = None      # an archived shopping list just picked in Find
         self.todo_flash = None      # ...and the task just picked in Find, highlighted for a moment
@@ -5132,13 +5105,13 @@ class BookWindow(QWidget):
         self.set_ticked(t, not self.ticked(t))
         self.todos_changed()
 
+
     @staticmethod
     def ticked(t):
         """Is its box ticked: done (or, on the shopping list, got)?"""
         return bool(t.get("got")) if not t["done"] and todo_section(t) == "shop" else bool(t["done"])
 
-    @staticmethod
-    def set_ticked(t, on):
+    def set_ticked(self, t, on):
         now = dt.datetime.now().isoformat(timespec="seconds")
         if not t["done"] and todo_section(t) == "shop":  # shopping: crossed out where it is, not sent to Done
             if on:
@@ -5157,6 +5130,8 @@ class BookWindow(QWidget):
         """A click on a task's box: tick it, or untick it. With Shift held, every box from the last one clicked
         (in the same list, order) to this one goes the same way as this one."""
         ids = [x["id"] for x in order]
+        if not self.ticked(t):
+            self.app.sounds.play("scribble")              # a tick (or a run of them) pencilled in
         anchor, was = getattr(self, "tick_anchor", (None, []))
         shift = QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier
         if shift and anchor != t["id"] and anchor in was and t["id"] in was:
@@ -5193,14 +5168,13 @@ class BookWindow(QWidget):
         """Turn to a task picked in Find: open the archive if it's in there, scroll to it, and pick it out."""
         if t not in self.app.store.todos:
             return
-        self.todo_archive = bool(t["done"] and t.get("archived"))
         self.shop_archive = False
         self.todo_flash = t["id"]
         self.render_spread()
         if not t["done"] and todo_section(t) == "shop":
             self.shop_note.pull_out()
             self.shop_note.scroll_to(t)
-        c = (self.right if t["done"] else self.left).content
+        c = (self.right if t.get("archived") else self.left).content
         row = next((r for r in c.rows if r[0] is t), None)
         if row:
             pg = c.page
@@ -5215,12 +5189,6 @@ class BookWindow(QWidget):
                 self.shop_note.update()
         QTimer.singleShot(2200, unflash)
 
-    def show_archive(self, on):
-        self.todo_archive = on
-        if self.mode == "todo" and isinstance(self.right.content, DoneContent):
-            self.right.content.scroll = 0.0
-        self.render_spread()
-
     def empty_archive(self):
         n = sum(1 for t in self.app.store.todos if t["done"] and t.get("archived"))
         if not n or not ConfirmBox.ask(
@@ -5230,7 +5198,6 @@ class BookWindow(QWidget):
                 yes="Empty it", no="Keep them" if n > 1 else "Keep it"):
             return
         self.app.store.todos[:] = [t for t in self.app.store.todos if not (t["done"] and t.get("archived"))]
-        self.todo_archive = False
         self.todos_changed()
 
     def flip_todo_order(self):
@@ -5363,7 +5330,7 @@ class BookWindow(QWidget):
         n = sum(1 for t in self.app.store.todos if t["done"] and not t.get("archived"))
         if not n or not ConfirmBox.ask(
                 self.app, self, "Clear crossed-off tasks?",
-                f"{'All ' + str(n) + ' crossed-off tasks' if n > 1 else 'The crossed-off task'} on this page, and when "
+                f"{'All ' + str(n) + ' crossed-off tasks' if n > 1 else 'The crossed-off task'} on the To-Do page, and when "
                 f"{'they were' if n > 1 else 'it was'} done, will be gone for good. To keep them out of the way "
                 f"instead, archive them.",
                 yes="Clear them" if n > 1 else "Clear it", no="Keep them" if n > 1 else "Keep it"):
@@ -6855,7 +6822,7 @@ class Sounds(QObject):
             return
         folder = os.path.join(RES_DIR, "sounds")          # keystrokes cut from a real typing recording
         files = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-        for kind in ("key", "space", "enter", "page", "pop", "slip"):
+        for kind in ("key", "space", "enter", "page", "pop", "slip", "scribble"):
             for name in files:
                 if not (name.startswith(kind) and name.endswith(".wav")):
                     continue
@@ -6872,7 +6839,7 @@ class Sounds(QObject):
         if kind in ("page", "slip"):
             if not (preview or self.app.settings.get("page_sound", True)):
                 return
-        elif kind == "pop":                         # quiet only when every sound is switched off
+        elif kind in ("pop", "scribble"):           # quiet only when every sound is switched off
             if not (self.app.settings.get("page_sound", True) or self.app.settings.get("typing_sounds", True)):
                 return
         else:
@@ -6884,11 +6851,11 @@ class Sounds(QObject):
             self.last = now
         free = [fx for fx in pool if not fx.isPlaying()] or pool
         fx = random.choice(free)
-        loud = {"page": .55, "pop": .7, "slip": .36}.get(kind) or random.uniform(.6, .8)
+        loud = {"page": .55, "pop": .7, "slip": .36, "scribble": random.uniform(.4, .48)}.get(kind) or random.uniform(.6, .8)
         st = self.app.settings
         if kind in ("page", "slip"):
             vol = volume_of(st, "page_volume")
-        elif kind == "pop":                          # a sticky note: as loud as the page turn, if that's on
+        elif kind in ("pop", "scribble"):            # a sticky note, a tick: as loud as the page turn, if that's on
             vol = volume_of(st, "page_volume" if st.get("page_sound", True) else "typing_volume")
         else:
             vol = volume_of(st, "typing_volume")
