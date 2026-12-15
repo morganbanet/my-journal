@@ -82,7 +82,14 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 
 ### To-Do
 
-Type on the "add a task…" line and press Enter. Click a box to tick a task off, and it moves to the **Done** page with a line through it. Click a task's text to edit it, and use × to remove it.
+Type on the "add a task…" line and press Enter. Click a box to tick a task off, and it moves to the **Done** page with a line through it.
+
+- **When it was done:** ticking a task off pencils in when you did it at the end of its line on the Done page: *today, 21:42*, *yesterday, 9:05 am*, *14 Dec, 18:30*, or the year too for older ones. Unticking it (click its box again) puts it back on the list and forgets the time. Tasks ticked off before this version have no time.
+- **Newest at the top:** click **oldest at the top** / **newest at the top** at the top of the To-Do page to turn both lists the other way up. With newest at the top, the "add a task…" line moves to the top too, so new tasks go in above the rest, and the Done page shows what you finished most recently first.
+- **Editing:** click a task's words to change them (Enter keeps the change, Esc leaves it as it was). Double-click a crossed-off task to change it.
+- **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**) and **Delete**.
+- **Deleting:** **Delete** in that menu, or the × at the end of a task's line when you point at it. It always asks first.
+- **Crossed-off tasks are kept for good**, with when you did them, so the Done page is a record of what you've got done. Nothing clears them except **clear crossed-off tasks** at the end of the list, which asks first too.
 
 ### Sticky notes
 

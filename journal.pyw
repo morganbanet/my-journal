@@ -298,6 +298,35 @@ def find_stamps(text):
     return out
 
 
+def time_text(t):
+    """A time (a datetime.time or datetime) written the way Windows is set to write times: 9:42 pm, or 21:42."""
+    q = QTime(t.hour, t.minute)
+    text = QLocale.system().toString(q, QLocale.FormatType.ShortFormat)
+    text = re.sub(r"\s*([AaPp])\.?\s*[Mm]\.?$", lambda m: " " + m.group(1).lower() + "m", text.strip())
+    m = STAMP_RE.match(text)
+    if not m or stamp_minutes(m) != t.hour * 60 + t.minute:
+        text = f"{t.hour:02d}:{t.minute:02d}"
+    return text
+
+
+def when_text(iso):
+    """When a task was done, short: "today, 21:42", "yesterday, 9:05 am", "14 Dec, 18:30", "3 Mar 2025"."""
+    try:
+        when = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return ""
+    days = (dt.date.today() - when.date()).days
+    if days == 0:
+        day = "today"
+    elif days == 1:
+        day = "yesterday"
+    elif when.year == dt.date.today().year:
+        day = f"{when.day} {when:%b}"
+    else:
+        return f"{when.day} {when:%b} {when.year}"
+    return f"{day}, {time_text(when)}"
+
+
 def now_stamp():
     """The time now, written the way Windows is set to write times (9:42 pm, or 21:42)."""
     t = QTime.currentTime()
@@ -1857,6 +1886,34 @@ def paint_checkbox(p, T, rect, checked, seed):
         p.drawPath(tick)
 
 
+def paint_order_link(p, content, r, text):
+    """The To-Do list's order, at the top of the page: click it to turn the lists the other way up."""
+    T, f = content.T, content.f
+    ink = shade(T.red, .75) if content.hover == ("order", None) else qc(T.red, 200)
+    p.setPen(QPen(ink, 1.3))
+    cx, cy = r.left() + 6, r.center().y()
+    p.drawLine(QPointF(cx - 2.5, cy - 6), QPointF(cx - 2.5, cy + 5))      # ⇅
+    p.drawLine(QPointF(cx - 2.5, cy - 6), QPointF(cx - 5, cy - 3))
+    p.drawLine(QPointF(cx - 2.5, cy - 6), QPointF(cx, cy - 3))
+    p.drawLine(QPointF(cx + 2.5, cy + 6), QPointF(cx + 2.5, cy - 5))
+    p.drawLine(QPointF(cx + 2.5, cy + 6), QPointF(cx, cy + 3))
+    p.drawLine(QPointF(cx + 2.5, cy + 6), QPointF(cx + 5, cy + 3))
+    p.setFont(f.hand_small)
+    p.setPen(ink)
+    p.drawText(QPointF(r.left() + 16, cy + QFontMetricsF(f.hand_small).ascent() / 2 - 1), text)
+
+
+def todo_menu(content, t, edit, e):
+    """Right-click a task: edit it, tick it off (or back on), or delete it."""
+    book = content.book
+    m = paper_menu(content.app, content.page)
+    m.addAction("Edit", edit)
+    m.addAction("Not done yet" if t["done"] else "Mark as done", lambda: book.toggle_todo(t))
+    m.addSeparator()
+    m.addAction("Delete", lambda: book.delete_todo(t))
+    m.exec(e.globalPosition().toPoint())
+
+
 class TodoContent(Content):
     key = "todo"
 
@@ -1867,12 +1924,14 @@ class TodoContent(Content):
         self.tx = pg.x0 + self.b + 14
         self.tw = pg.x1 - self.tx - 24
         app.store.todos[:] = [t for t in app.store.todos if t["text"].strip()]
-        self.rows, k = [], 0
-        for t in [t for t in app.store.todos if not t["done"]]:
+        newest = app.settings.get("todo_newest_first", False)
+        todo = [t for t in app.store.todos if not t["done"]]
+        self.rows, k = [], 1 if newest else 0            # newest first: you add at the top, above the rest
+        for t in (reversed(todo) if newest else todo):
             lines = wrap_text(self.fm, t["text"], self.tw)
             self.rows.append((t, k, lines))
             k += len(lines)
-        self.new_k = k
+        self.new_k = 0 if newest else k
         self.editing = None
         self.entry = PaperLineEdit(pg, app, book.new_task_draft, "add a task…")
         self.entry.textChanged.connect(lambda s: setattr(book, "new_task_draft", s))
@@ -1903,11 +1962,26 @@ class TodoContent(Content):
                         lambda t=t: self.book.toggle_todo(t)))
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]),
                         lambda t=t: self.book.delete_todo(t)))
+        out.append((self.order_rect(), ("order", None), self.book.flip_todo_order))
         return out
+
+    def order_rect(self):
+        w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.order_text()) + 20
+        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+
+    def order_text(self):
+        return "newest at the top" if self.app.settings.get("todo_newest_first") else "oldest at the top"
+
+    def context(self, e):
+        key, _ = self.hit(e.position())
+        row = next((r for r in self.rows if key and key[0] in ("text", "box", "del") and r[0]["id"] == key[1]), None)
+        if row:
+            todo_menu(self, row[0], lambda: self.start_edit(row[0], row[1]), e)
 
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
         pg.paint_header(p, "To-Do", "little things to get done", self.scroll)
+        paint_order_link(p, self, self.order_rect(), self.order_text())
         pg.draw_rules(p, self.scroll)
         hover_id = self.hover[1] if self.hover else None
         for t, k, lines in self.rows:
@@ -1957,18 +2031,70 @@ class DoneContent(Content):
         self.b = pg.L * .5
         self.tx = pg.x0 + self.b + 14
         self.tw = pg.x1 - self.tx - 24
+        self.sfm = QFontMetricsF(self.f.hand_small)
+        done = sorted((t for t in self.app.store.todos if t["done"]), key=lambda t: t.get("done_at") or "")
+        if self.app.settings.get("todo_newest_first", False):
+            done.reverse()
         self.rows, k = [], 0
-        for t in [t for t in self.app.store.todos if t["done"]]:
-            lines = wrap_text(self.fm, t["text"], self.tw)
-            self.rows.append((t, k, lines))
+        for t in done:
+            when = when_text(t.get("done_at"))
+            ww = self.sfm.horizontalAdvance(when) + 14 if when else 0
+            lines = wrap_text(self.fm, t["text"], self.tw - ww)
+            self.rows.append((t, k, lines, when))
             k += len(lines)
         self.end_k = k
+        self.editing = None
         self.max_scroll = max(0.0, pg.rule_y(k + 3) - (pg.h - 30))
+
+    def place(self):
+        if self.editing:
+            ed, k = self.editing[1], self.editing[2]
+            ed.place(self.tx, self.page.baseline(k) - self.scroll, self.tw)
+
+    def start_edit(self, t, k):
+        """Change a crossed-off task's words, where it is."""
+        state = {"done": False}
+
+        def finish(keep=True):
+            if state["done"]:
+                return
+            state["done"] = True
+            if keep and ed.text().strip():
+                t["text"] = ed.text().strip()
+                self.app.schedule_save()
+            QTimer.singleShot(0, self.book.render_spread)
+
+        ed = PaperLineEdit(self.page, self.app, t["text"], on_escape=lambda: finish(False))
+        ed.editingFinished.connect(finish)
+        self.editing = (t, ed, k)
+        self.widgets.append(ed)
+        self.place()
+        ed.show()
+        ed.setFocus()
+        self.page.update()
+
+    def press(self, e):
+        if e.type() == QEvent.Type.MouseButtonDblClick:
+            return
+        super().press(e)
+
+    def context(self, e):
+        key, _ = self.hit(e.position())
+        row = next((r for r in self.rows if key and key[0] in ("text", "box", "del") and r[0]["id"] == key[1]), None)
+        if row:
+            todo_menu(self, row[0], lambda: self.start_edit(row[0], row[1]), e)
+
+    def double(self, e):
+        key, _ = self.hit(e.position())
+        row = next((r for r in self.rows if key and key[0] == "text" and r[0]["id"] == key[1]), None)
+        if row:
+            self.start_edit(row[0], row[1])
 
     def items(self):
         pg, out = self.page, []
-        for t, k, lines in self.rows:
+        for t, k, lines, _ in self.rows:
             top = pg.row_top(k) - self.scroll
+            out.append((QRectF(self.tx, top, self.tw, len(lines) * pg.L), ("text", t["id"]), None))
             out.append((QRectF(pg.x0 - 5, pg.baseline(k) - self.b - 4 - self.scroll, self.b + 10, self.b + 10),
                         ("box", t["id"]), lambda t=t: self.book.toggle_todo(t)))
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]), lambda t=t: self.book.delete_todo(t)))
@@ -1985,8 +2111,14 @@ class DoneContent(Content):
         pg.draw_rules(p, self.scroll)
         hover_id = self.hover[1] if self.hover else None
         asc = self.fm.ascent()
-        for t, k, lines in self.rows:
+        for t, k, lines, when in self.rows:
             paint_checkbox(p, T, QRectF(pg.x0, pg.baseline(k) - self.b + 1 - self.scroll, self.b, self.b), True, t["id"])
+            if when:                                       # when it was crossed off, pencilled in at the end
+                p.setFont(f.hand_small)
+                p.setPen(T.pencil)
+                p.drawText(QPointF(pg.x1 - 22 - self.sfm.horizontalAdvance(when), pg.baseline(k) - self.scroll), when)
+            if self.editing and self.editing[0] is t:
+                continue
             p.setFont(f.hand)
             for j, line in enumerate(lines):
                 y = pg.baseline(k + j) - self.scroll
@@ -3077,6 +3209,13 @@ class PageView(QWidget):
         elif e.button() == Qt.MouseButton.LeftButton:
             self.content.press(e)
 
+    def mouseDoubleClickEvent(self, e):
+        c = self.content
+        if c and e.button() == Qt.MouseButton.LeftButton and hasattr(c, "double"):
+            c.double(e)
+        else:
+            super().mouseDoubleClickEvent(e)
+
     def mouseMoveEvent(self, e):
         if self.content:
             self.content.move(e)
@@ -3888,9 +4027,27 @@ class BookWindow(QWidget):
 
     def toggle_todo(self, t):
         t["done"] = not t["done"]
+        if t["done"]:
+            t["done_at"] = dt.datetime.now().isoformat(timespec="seconds")
+        else:
+            t.pop("done_at", None)
+        self.todos_changed()
+
+    def flip_todo_order(self):
+        """Newest tasks at the top of both lists, or the oldest (as written)."""
+        st = self.app.settings
+        st["todo_newest_first"] = not st.get("todo_newest_first", False)
         self.todos_changed()
 
     def delete_todo(self, t):
+        words = t["text"].strip()
+        if len(words) > 60:
+            words = words[:57].rstrip() + "…"
+        when = when_text(t.get("done_at")) if t.get("done") else ""
+        if not ConfirmBox.ask(self.app, self, "Delete this task?",
+                              f"“{words}”{f' (done {when})' if when else ''} will be gone for good.",
+                              yes="Delete", no="Keep it"):
+            return
         if t in self.app.store.todos:
             self.app.store.todos.remove(t)
         self.todos_changed()
@@ -3909,6 +4066,13 @@ class BookWindow(QWidget):
         self.todos_changed(focus=True)
 
     def clear_done(self):
+        n = sum(1 for t in self.app.store.todos if t["done"])
+        if not n or not ConfirmBox.ask(
+                self.app, self, "Clear crossed-off tasks?",
+                f"{'All ' + str(n) + ' crossed-off tasks' if n > 1 else 'The crossed-off task'} and when "
+                f"{'they were' if n > 1 else 'it was'} done will be gone for good. They're kept until you clear them.",
+                yes="Clear them" if n > 1 else "Clear it", no="Keep them" if n > 1 else "Keep it"):
+            return
         self.app.store.todos[:] = [t for t in self.app.store.todos if not t["done"]]
         self.todos_changed()
 
