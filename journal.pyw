@@ -2307,10 +2307,17 @@ def todo_menu(content, t, edit, e):
     book = content.book
     m = paper_menu(content.app, content.page)
     m.addAction("Edit", edit)
-    m.addAction("Not done yet" if t["done"] else "Mark as done", lambda: book.toggle_todo(t))
+    shop = not t["done"] and todo_section(t) == "shop"
+    if shop:
+        m.addAction("Not got yet" if t.get("got") else "Got it", lambda: book.toggle_todo(t))
+    else:
+        m.addAction("Not done yet" if t["done"] else "Mark as done", lambda: book.toggle_todo(t))
     if not t["done"]:
-        other = "soon" if todo_section(t) == "today" else "today"
-        m.addAction(f"Move to {other.title()}", lambda: book.move_todo(t, other))
+        for key, name in SECTIONS_TODO:
+            if key != todo_section(t):
+                m.addAction(f"Move to {name}", lambda key=key: book.move_todo(t, key))
+    if shop and shopping_got(book.app):
+        m.addAction("Clear ticked-off shopping", book.clear_shopping)
     if t["done"]:
         if t.get("archived"):
             m.addAction("Back to Done", lambda: book.archive_todo(t, False))
@@ -2347,7 +2354,9 @@ def search_todos(app, q):
         text = t["text"].replace("\n", " ")
         if not all(w in text.lower() + " " + when.lower() for w in words):
             continue
-        where = ("archived" if t.get("archived") else "done") if t["done"] else f"to do {todo_section(t)}"
+        section = todo_section(t)
+        where = (("archived" if t.get("archived") else "done") if t["done"] else
+                 ("shopping list, got" if t.get("got") else "shopping list") if section == "shop" else f"to do {section}")
         added = day_text(t.get("created"))
         detail = " · ".join(x for x in (f"done {when}" if when else "", f"added {added}" if added else "") if x)
         out.append({"kind": "hit", "title": text, "todo": t, "snip": (detail, "", ""), "info": where,
@@ -2356,17 +2365,23 @@ def search_todos(app, q):
     return out
 
 
-SECTIONS_TODO = (("today", "Today"), ("soon", "Soon"))
+SECTIONS_TODO = (("today", "Today"), ("soon", "Soon"), ("shop", "Shopping"))
 
 
 def todo_section(t):
-    """Which list a task is on: "today" or "soon" (tasks from before there were two are today's)."""
-    return "soon" if t.get("when") == "soon" else "today"
+    """Which list a task is on: "today", "soon" or "shop" (tasks from before there were lists are today's)."""
+    return t["when"] if t.get("when") in ("soon", "shop") else "today"
+
+
+def shopping_got(app):
+    """What's been ticked off on the shopping list (still on it, crossed out, until it's cleared)."""
+    return [t for t in app.store.todos if not t["done"] and todo_section(t) == "shop" and t.get("got")]
 
 
 class TodoContent(Content):
-    """The left page of To-Do: Today and Soon, each with its own "add a task…" line. Drag a task to move it
-    between them (or up and down); click it to change its words."""
+    """The left page of To-Do: Today, Soon and Shopping, each with its own "add…" line. Drag a task to move it
+    between them (or up and down); click it to change its words. Ticking off a task sends it to the Done page;
+    ticking off shopping crosses it out where it is, until it's cleared."""
     key = "todo"
     scrollbar = True
 
@@ -2383,7 +2398,7 @@ class TodoContent(Content):
         self.drag_pos = None
         self.entries = {}
         for key, _ in SECTIONS_TODO:
-            ed = PaperLineEdit(pg, app, book.todo_drafts.get(key, ""), "add a task…")
+            ed = PaperLineEdit(pg, app, book.todo_drafts.get(key, ""), "add an item…" if key == "shop" else "add a task…")
             ed.textChanged.connect(lambda s, key=key: book.todo_drafts.__setitem__(key, s))
             ed.returnPressed.connect(lambda key=key: book.add_todo(key))
             ed.show()
@@ -2394,7 +2409,7 @@ class TodoContent(Content):
 
     def rebuild(self):
         """self.rows: (task, k, lines, section); self.heads[section] = heading's row; self.new_ks[section] = its
-        "add a task…" row. Today first, then a gap, then Soon."""
+        "add…" row. Today, then a gap, Soon, a gap and Shopping."""
         pg = self.page
         todo = [t for t in self.app.store.todos if not t["done"]]
         self.rows, self.heads, self.new_ks, k = [], {}, {}, 0
@@ -2437,11 +2452,22 @@ class TodoContent(Content):
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]),
                         lambda t=t: self.book.delete_todo(t)))
         out.append((self.find_rect(), ("find", None), self.app.open_find))
+        if shopping_got(self.app):
+            out.append((self.clear_rect(), ("clear_shop", None), self.book.clear_shopping))
         return out
 
     def find_rect(self):
         w = QFontMetricsF(self.f.hand_small).horizontalAdvance("find") + 22
         return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+
+    CLEAR = "clear ticked"
+
+    def clear_rect(self):
+        """clear ticked, on the Shopping heading's line: takes what's been got off the list."""
+        pg = self.page
+        w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.CLEAR) + 4
+        y = pg.baseline(self.heads["shop"]) - self.scroll
+        return QRectF(pg.x1 - w, y - pg.L * .7, w, pg.L * .9)
 
     def context(self, e):
         key, _ = self.hit(e.position())
@@ -2464,7 +2490,10 @@ class TodoContent(Content):
         """(section, index) for a task dropped at pos: the list whose part of the page it's over, and how many
         of that list's other tasks sit above it."""
         pg, y = self.page, pos.y() + self.scroll
-        section = "soon" if y >= pg.row_top(self.heads["soon"]) - pg.L * .5 else "today"
+        section = SECTIONS_TODO[0][0]
+        for key, _ in SECTIONS_TODO:                     # the last list whose heading it's below
+            if y >= pg.row_top(self.heads[key]) - pg.L * .5:
+                section = key
         mine = [r for r in self.rows if r[3] == section and r[0] is not self.drag["t"]]
         index = sum(1 for _, k, lines, _ in mine if pg.row_top(k) + len(lines) * pg.L / 2 < y)
         return section, index
@@ -2521,22 +2550,36 @@ class TodoContent(Content):
             w = self.fm.horizontalAdvance(name)
             p.setPen(QPen(qc(T.red if target else T.ink, 170), 1.3))
             p.drawLine(QPointF(pg.x0, y + 4), QPointF(pg.x0 + w + 6, y + 3))
-            n = sum(1 for r in self.rows if r[3] == key)
+            n = sum(1 for r in self.rows if r[3] == key and not r[0].get("got"))
             if n:
                 p.setFont(f.hand_small)
                 p.setPen(T.pencil)
                 p.drawText(QPointF(pg.x0 + w + 14, y), str(n))
+        if shopping_got(self.app):                       # clear ticked, by the Shopping heading
+            r = self.clear_rect()
+            p.setFont(f.hand_small)
+            p.setPen(shade(T.red, .75) if self.hover == ("clear_shop", None) else qc(T.red, 200))
+            p.drawText(QPointF(r.left() + 2, pg.baseline(self.heads["shop"]) - self.scroll), self.CLEAR)
         hover_id = self.hover[1] if self.hover and not dragging else None
-        for t, k, lines, _ in self.rows:
+        asc = self.fm.ascent()
+        for t, k, lines, section in self.rows:
             paint_flash(p, self, t, k, len(lines))
             moving = dragging and self.drag["t"] is t
-            paint_checkbox(p, T, self.box_rect(k), False, t["id"])
+            got = section == "shop" and t.get("got")
+            paint_checkbox(p, T, self.box_rect(k), bool(got), t["id"])
             if self.editing and self.editing[0] is t:
                 continue
             p.setFont(f.hand)
-            p.setPen(T.faint if moving else T.ink)
             for j, line in enumerate(lines):
-                p.drawText(QPointF(self.tx, pg.baseline(k + j) - self.scroll), line)
+                y = pg.baseline(k + j) - self.scroll
+                p.setPen(T.faint if moving else T.pencil if got else T.ink)
+                p.drawText(QPointF(self.tx, y), line)
+                if got:                                  # in the basket: crossed out, like the Done page
+                    pen = QPen(qc(T.ink, 210), 1.6)
+                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(pen)
+                    w = self.fm.horizontalAdvance(line)
+                    p.drawLine(QPointF(self.tx - 3, y - asc * .3 + 1), QPointF(self.tx + w + 4, y - asc * .34 - 1))
             if hover_id == t["id"]:
                 p.setPen(T.red if self.hover[0] == "del" else T.faint)
                 p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
@@ -3615,11 +3658,12 @@ class AboutContent(Content):
         store, place = app.store, app.store.place
         start = self.book.start
         words = sum(len(v.split()) for v in store.journal.values())
-        todo = sum(1 for t in store.todos if not t["done"])
+        todo = sum(1 for t in store.todos if not t["done"] and todo_section(t) != "shop")
+        done = sum(1 for t in store.todos if t["done"])
         n = len(store.journal)
         out = [("text", f"begun {start:%B} {start.day}, {start.year}", f.hand, T.ink),
                ("text", f"{n} page{'s' if n != 1 else ''} written  ·  {words:,} word{'s' if words != 1 else ''}", f.hand, T.ink),
-               ("text", f"{todo} to do  ·  {len(store.todos) - todo} done", f.hand, T.ink),
+               ("text", f"{todo} to do  ·  {done} done", f.hand, T.ink),
                ("text", f"{len(store.notes)} sticky note{'s' if len(store.notes) != 1 else ''}", f.hand, T.ink),
                ("text", "", f.hand, T.ink),
                ("text", "Where it's kept", f.hand, T.ink)]
@@ -4829,6 +4873,13 @@ class BookWindow(QWidget):
             self.left.content.focus()
 
     def toggle_todo(self, t):
+        if not t["done"] and todo_section(t) == "shop":  # shopping: crossed out where it is, not sent to Done
+            if t.get("got"):
+                t.pop("got", None)
+            else:
+                t["got"] = dt.datetime.now().isoformat(timespec="seconds")
+            self.todos_changed()
+            return
         t["done"] = not t["done"]
         if t["done"]:
             t["done_at"] = dt.datetime.now().isoformat(timespec="seconds")
@@ -4927,6 +4978,8 @@ class BookWindow(QWidget):
         if t not in todos:
             return
         others = [x for x in todos if not x["done"] and x is not t and todo_section(x) == section]
+        if section != "shop":
+            t.pop("got", None)                          # off the shopping list: not ticked any more
         t["when"] = section
         todos.remove(t)
         if index is not None and index < len(others):
@@ -4935,6 +4988,18 @@ class BookWindow(QWidget):
             todos.insert(todos.index(others[-1]) + 1, t)
         else:
             todos.append(t)
+        self.todos_changed()
+
+    def clear_shopping(self):
+        """Take what's been ticked off the shopping list off it (asks first)."""
+        got = shopping_got(self.app)
+        n = len(got)
+        if not n or not ConfirmBox.ask(
+                self.app, self, "Clear ticked-off shopping?",
+                f"{'All ' + str(n) + ' ticked-off items' if n > 1 else 'The ticked-off item'} on the shopping list "
+                f"will be gone for good.", yes="Clear them" if n > 1 else "Clear it", no="Keep them" if n > 1 else "Keep it"):
+            return
+        self.app.store.todos[:] = [t for t in self.app.store.todos if not any(t is g for g in got)]
         self.todos_changed()
 
     def clear_done(self):

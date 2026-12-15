@@ -87,16 +87,18 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 
 ### To-Do
 
-The To-Do page has two lists: **Today** and **Soon**, each with its own "add a task…" line. Type on one and press Enter to add a task to that list. Click a box to tick a task off, and it moves to the **Done** page with a line through it.
+The To-Do page has three lists: **Today**, **Soon** and a **Shopping** list, each with its own "add…" line. Type on one and press Enter to add to that list. Click a box to tick a task off, and it moves to the **Done** page with a line through it.
 
-- **Moving tasks:** drag a task by its words to the other list, or up and down within its own. A red line shows where it'll go, and the list it'll land in lights up. Right-click → **Move to Soon** / **Move to Today** does the same. Tasks from before there were two lists are on Today.
+- **Shopping:** ticking something off the shopping list crosses it out where it is, so you can see what's in the basket and what's left (the number by the heading is what's still to get). Tick it again if you put it back. Once you're home, **clear ticked** by the Shopping heading (or right-click → **Clear ticked-off shopping**) takes the ticked-off things off the list. It asks first. Shopping never goes to the Done page.
+
+- **Moving tasks:** drag a task by its words to another list, or up and down within its own. A red line shows where it'll go, and the list it'll land in lights up. Right-click → **Move to Today**, **Move to Soon** or **Move to Shopping** does the same. Tasks from before there were lists are on Today.
 
 - **When it was done:** ticking a task off pencils in when you did it at the end of its line on the Done page: *today, 21:42*, *yesterday, 9:05 am*, *14 Dec, 18:30*, or the year too for older ones. Unticking it (click its box again) puts it back on the list and forgets the time. Tasks ticked off before this version have no time.
 - **Newest at the top:** click **oldest at the top** at the top of the Done page to switch it to **newest at the top**, so what you finished most recently comes first. Click again to switch back. The To-Do list itself stays in the order you wrote it.
 - **Editing:** click a task's words to change them (Enter keeps the change, Esc leaves it as it was). Double-click a crossed-off task to change it.
-- **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**) and **Delete**.
+- **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**; **Got it** / **Not got yet** on the shopping list) and **Delete**.
 - **Deleting:** **Delete** in that menu, or the × at the end of a task's line when you point at it. It always asks first.
-- **Find** (**Ctrl+F** on the To-Do pages, or **find** at the top of the To-Do page): the same kind of Find box as the journal's. Type words from a task, or when it was done (*yesterday*, *14 Dec*), and it lists every task that matches: still to do, crossed off and archived, each saying which and when it was added and done. Pick one and the book turns to it (opening the archive if it's in there) and highlights it for a moment.
+- **Find** (**Ctrl+F** on the To-Do pages, or **find** at the top of the To-Do page): the same kind of Find box as the journal's. Type words from a task, or when it was done (*yesterday*, *14 Dec*), and it lists every task that matches: still to do, on the shopping list, crossed off and archived, each saying which and when it was added and done. Pick one and the book turns to it (opening the archive if it's in there) and highlights it for a moment.
 - **Archive:** crossed-off tasks are kept for good, with when you did them, until you archive or clear them. Right-click a crossed-off task → **Archive** puts it away, and **Archive all crossed-off tasks** puts them all away. **archive**, with its little box, under the Done title, opens the archive in place of the Done list (with how many are in it). There, right-click → **Back to Done** brings one back, and **‹ back to Done** goes back. Ticking an archived task's box again puts it back on your to-do list.
 - **Clearing:** **clear crossed-off tasks** deletes what's on the Done page (not the archive), and **empty the archive** deletes the archive. Both ask first.
 - **Scrolling:** a long list scrolls with the mouse wheel, and a scroll bar down the page's outer edge (a little stitched strip of the cover, in each theme's own colours) shows where you are. Drag it, or click it to jump.
