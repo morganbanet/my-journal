@@ -1425,7 +1425,11 @@ class LinedTextEdit(QTextEdit):
     def detach(self):
         """Stop listening to a shared document (this page is going; the document may stay on another)."""
         try:
-            self.document().contentsChange.disconnect(self._kept)
+            doc = self.document()
+            doc.contentsChange.disconnect(self._kept)
+            doc.views = [v for v in getattr(doc, "views", []) if v is not self]
+            if getattr(doc, "sel_from", None) is self:
+                doc.sel_from = None
         except (RuntimeError, TypeError):
             pass
 
@@ -1439,6 +1443,9 @@ class LinedTextEdit(QTextEdit):
         self._blink.timeout.connect(self._toggle_blink)
         self.cursorPositionChanged.connect(self._wake_cursor)
         self.textChanged.connect(self._wake_cursor)
+        self.selectionChanged.connect(self._show_selection)
+        doc = self.document()
+        doc.views = [v for v in getattr(doc, "views", []) if v is not self] + [self]
         sb = self.verticalScrollBar()
         sb.rangeChanged.connect(lambda *_: self._repin())
         sb.valueChanged.connect(lambda *_: self._repin())
@@ -1455,6 +1462,14 @@ class LinedTextEdit(QTextEdit):
         else:
             e.ignore()
 
+    def _show_selection(self):
+        """A day's pages show one selection (the page last written on's): both redraw when it changes."""
+        doc = self.document()
+        if self.hasFocus() or self.textCursor().hasSelection():
+            doc.sel_from = self
+        for v in getattr(doc, "views", []):
+            v.viewport().update()
+
     def _toggle_blink(self):
         self._blink_on = not self._blink_on
         self.viewport().update()
@@ -1469,6 +1484,7 @@ class LinedTextEdit(QTextEdit):
         super().focusInEvent(e)
         if self.pinned is not None:
             self._wake_cursor()
+            self._show_selection()
 
     def focusOutEvent(self, e):
         super().focusOutEvent(e)
@@ -1556,34 +1572,40 @@ class LinedTextEdit(QTextEdit):
         p.setPen(T.ink)                             # (letters and the cursor are drawn with the pen)
         doc, lay, cur = self.document(), self.document().documentLayout(), self.textCursor()
         # only lines starting on this page (a handwritten "g" on the line above the page's first reaches down
-        # into it): drawn a paragraph at a time, the clip saying which of its lines. Qt also draws the one line
-        # just above a clip, so the clip starts below the page's first line: that's the one it adds.
-        top, bottom = off + L / 2, off + (self.lines - .5) * L
-        h = QFontMetricsF(pg.app.fonts.hand).height()
-        clip_top = off + h + L / 2
-        clip = QRectF(0, clip_top, self.viewport().width(), bottom - clip_top)
-        s0, s1 = cur.selectionStart(), cur.selectionEnd()
+        # into it), drawn one at a time: Qt's own drawing takes a paragraph at a time, and which of its lines
+        # it draws depends on whether something's selected
+        top, bottom = off - L / 2, off + (self.lines - .5) * L
+        src = getattr(doc, "sel_from", None)
+        sel = src.textCursor() if src is not None and src in getattr(doc, "views", []) else cur
+        s0, s1 = sel.selectionStart(), sel.selectionEnd()
         caret = cur.position() if self.hasFocus() and self._blink_on else -1
-        fmt = QTextCharFormat()
-        fmt.setBackground(T.select)
-        fmt.setForeground(T.ink)
+
+        def x_at(ln, i):
+            x = ln.cursorToX(i)
+            return x[0] if isinstance(x, tuple) else x
+
         b = doc.begin()
         while b.isValid():
             r = lay.blockBoundingRect(b)
-            if r.top() > off + self.lines * L:
+            if r.top() > bottom:
                 break
-            if r.bottom() > top:                       # (a paragraph ending on the page before isn't drawn)
+            if r.bottom() > top:
                 bl, bs = b.layout(), b.position()
-                sels = []
-                a, z = max(s0, bs), min(s1, bs + b.length() - 1)
-                if s1 > s0 and a < z:
-                    fr = QTextLayout.FormatRange()
-                    fr.start, fr.length, fr.format = a - bs, z - a, fmt
-                    sels.append(fr)
-                bl.draw(p, QPointF(0, 0), sels, clip)
+                at = bl.position()
+                for k in range(bl.lineCount()):
+                    ln = bl.lineAt(k)
+                    y = at.y() + ln.y()
+                    if not top <= y < bottom:
+                        continue
+                    a = max(s0, bs + ln.textStart())
+                    z = min(s1, bs + ln.textStart() + ln.textLength())
+                    if s1 > s0 and a < z:                # the selection, under the writing
+                        x0, x1 = x_at(ln, a - bs), x_at(ln, z - bs)
+                        p.fillRect(QRectF(at.x() + min(x0, x1), y, abs(x1 - x0), ln.height()), T.select)
+                    ln.draw(p, at)
                 if bs <= caret < bs + b.length():
                     ln = bl.lineForTextPosition(caret - bs)
-                    if ln.isValid() and top - L <= bl.position().y() + ln.y() < bottom:
+                    if ln.isValid() and top <= at.y() + ln.y() < bottom:
                         bl.drawCursor(p, QPointF(0, 0), caret - bs, 2)
             b = b.next()
         p.end()
