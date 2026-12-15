@@ -30,7 +30,7 @@ from PySide6.QtCore import QStandardPaths, QMimeData, QByteArray, Qt, QObject, Q
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
-                           QGuiApplication, QPalette, QIcon, QCursor)
+                           QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QMouseEvent)
 from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
                                QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog)
 try:
@@ -483,8 +483,9 @@ def search_journal(app, q):
     q = q.strip()
     out = []
 
-    def page_info(d):
-        no = book.page_of(d)
+    def page_info(d, at=None):
+        part = book.line_at(pages.get(d.isoformat(), ""), at) // book.lines_per_page() if at is not None else 0
+        no = book.page_of(d, part)
         return f"page {no}" if no >= 1 else ""
 
     if not q:                                        # nothing typed: the latest pages
@@ -510,8 +511,9 @@ def search_journal(app, q):
     if m:
         no = int(m.group(1) or m.group(2))
         if no >= 1:
-            d = book.date_for(no)
-            out.append({"kind": "go", "date": d, "title": f"Go to page {no}", "info": long_date(d),
+            d, part = book.leaf(no)
+            out.append({"kind": "go", "date": d, "title": f"Go to page {no}",
+                        "info": long_date(d) + (", continued" if part else ""), "part": part,
                         "snip": ("", "", first_words(pages.get(d.isoformat(), "")) or "nothing written"), "sel": None})
     ranges = parse_time_query(q)
     if ranges:                                       # time stamps in that time
@@ -521,7 +523,7 @@ def search_journal(app, q):
                 if any(lo <= mins <= hi for lo, hi in ranges):
                     after = first_words(text[end:])
                     out.append({"kind": "hit", "date": d, "title": long_date(d),
-                                "info": " · ".join(x for x in (page_info(d), label) if x),
+                                "info": " · ".join(x for x in (page_info(d, start), label) if x),
                                 "snip": ("", label, "  " + after), "sel": (start, end)})
         if q.lower() not in TIMES_OF_DAY:            # "evening" might be a word you wrote, too
             return out
@@ -531,12 +533,14 @@ def search_journal(app, q):
         low = text.lower()
         if not all(w in low for w in words):
             continue
-        i = low.find(words[0])
+        whole = " ".join(words)                      # where it's written just as typed, if it is
+        hit = whole if len(words) > 1 and whole in low else words[0]
+        i = low.find(hit)
         stamp = next((x[3] for x in reversed(find_stamps(text)) if x[0] <= i), "")
-        count = low.count(words[0])
-        info = " · ".join(x for x in (page_info(d), stamp, f"{count} times" if count > 1 else "") if x)
+        count = low.count(hit)
+        info = " · ".join(x for x in (page_info(d, i), stamp, f"{count} times" if count > 1 else "") if x)
         out.append({"kind": "hit", "date": d, "title": long_date(d), "info": info,
-                    "snip": snippet_of(text, i, i + len(words[0])), "sel": (i, i + len(words[0]))})
+                    "snip": snippet_of(text, i, i + len(hit)), "sel": (i, i + len(hit))})
     return out
 
 
@@ -1349,9 +1353,11 @@ def measure_baseline(font, line_h):
 class LinedTextEdit(QTextEdit):
     """A transparent text box whose lines sit exactly on the page's ruled lines."""
 
-    def __init__(self, page, text, on_change, hint=""):
+    def __init__(self, page, text, on_change, hint="", doc=None):
         super().__init__(page)
         self.page, self.hint = page, hint
+        self.pinned = None                       # a journal page: the scroll it stays at (its slice of the day)
+        self.dx = 0                              # ...and how far it's moved across the page (right-hand pages)
         T = page.app.T
         self.setAcceptRichText(False)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -1363,6 +1369,13 @@ class LinedTextEdit(QTextEdit):
             f" selection-background-color: {T.select.name()}; selection-color: {T.ink.name()}; }}")
         self.setFont(page.app.fonts.hand)
         self.setCursorWidth(2)
+        self.line_fmt = QTextBlockFormat()          # every line exactly one ruled line tall
+        self.line_fmt.setLineHeight(float(page.L), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        if doc is not None:                         # a journal day's text, shared by the pages it runs over
+            self.setDocument(doc)
+            self.textChanged.connect(lambda: on_change(self.toPlainText()))
+            self._kept = doc.contentsChange.connect(self._soon_keep)
+            return
         doc = self.document()
         self.blockSignals(True)
         self.setPlainText(text)
@@ -1375,13 +1388,113 @@ class LinedTextEdit(QTextEdit):
         doc.rootFrame().setFrameFormat(ff)
         cur = QTextCursor(doc)
         cur.select(QTextCursor.SelectionType.Document)
-        self.line_fmt = QTextBlockFormat()          # every line exactly one ruled line tall
-        self.line_fmt.setLineHeight(float(page.L), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
         cur.mergeBlockFormat(self.line_fmt)
         doc.clearUndoRedoStacks()
         self.blockSignals(False)
         self.textChanged.connect(lambda: on_change(self.toPlainText()))
-        doc.contentsChange.connect(lambda *_: QTimer.singleShot(0, self.keep_on_lines))
+        self._kept = doc.contentsChange.connect(self._soon_keep)
+
+    @staticmethod
+    def make_doc(page, text):
+        """A journal day's text, laid out on the ruled lines, for the page (or pages) it's written over.
+        Belongs to the book, so it outlives any one page showing it. Laid out with the left page's margins:
+        a right-hand page shows it moved across (dx), so a day carrying over onto the facing page lines up."""
+        page = page.book.left
+        doc = QTextDocument(page.book)
+        doc.setDefaultFont(page.app.fonts.hand)
+        doc.setPlainText(text)
+        doc.setDocumentMargin(0)
+        ff = doc.rootFrame().frameFormat()
+        ff.setLeftMargin(page.x0)
+        ff.setRightMargin(page.w - page.x1)
+        ff.setTopMargin(0)
+        ff.setBottomMargin(page.h)                  # room to show the last page's slice, however little is on it
+        doc.rootFrame().setFrameFormat(ff)
+        fmt = QTextBlockFormat()
+        fmt.setLineHeight(float(page.L), QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        cur = QTextCursor(doc)
+        cur.select(QTextCursor.SelectionType.Document)
+        cur.mergeBlockFormat(fmt)
+        doc.clearUndoRedoStacks()
+        doc.documentLayout().setProperty("cursorWidth", 2)
+        return doc
+
+    def _soon_keep(self, *_):
+        QTimer.singleShot(0, self.keep_on_lines)
+
+    def detach(self):
+        """Stop listening to a shared document (this page is going; the document may stay on another)."""
+        try:
+            self.document().contentsChange.disconnect(self._kept)
+        except (RuntimeError, TypeError):
+            pass
+
+    def pin(self, off, lines):
+        """Show this slice of the text (lines of it) and never scroll away from it: a page of a book, not a
+        window. The page draws its own lines (see paintEvent), so it has its own blinking cursor too."""
+        self.pinned, self.lines = off, lines
+        self._blink_on = True
+        self._blink = QTimer(self)
+        self._blink.setInterval(max(250, QApplication.cursorFlashTime() // 2))
+        self._blink.timeout.connect(self._toggle_blink)
+        self.cursorPositionChanged.connect(self._wake_cursor)
+        self.textChanged.connect(self._wake_cursor)
+        sb = self.verticalScrollBar()
+        sb.rangeChanged.connect(lambda *_: self._repin())
+        sb.valueChanged.connect(lambda *_: self._repin())
+        self._repin()
+
+    def _repin(self):
+        sb = self.verticalScrollBar()
+        if self.pinned is not None and sb.value() != self.pinned:
+            sb.setValue(self.pinned)
+
+    def wheelEvent(self, e):
+        if self.pinned is None:
+            super().wheelEvent(e)
+        else:
+            e.ignore()
+
+    def _toggle_blink(self):
+        self._blink_on = not self._blink_on
+        self.viewport().update()
+
+    def _wake_cursor(self):
+        if self.pinned is not None and self.hasFocus():
+            self._blink_on = True
+            self._blink.start()
+            self.viewport().update()
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)
+        if self.pinned is not None:
+            self._wake_cursor()
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        if self.pinned is not None:
+            self._blink.stop()
+            self.viewport().update()
+
+    def _on_page(self, e):
+        """A click below a page's last line goes on its last line, not the next page's first."""
+        bottom = self.lines * self.page.L - 2
+        if self.pinned is None or e.position().y() <= bottom:
+            return e
+        pos = QPointF(e.position().x(), bottom)
+        return QMouseEvent(e.type(), pos, e.globalPosition(), e.button(), e.buttons(), e.modifiers())
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(self._on_page(e))
+
+    def mouseMoveEvent(self, e):
+        super().mouseMoveEvent(self._on_page(e))
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(self._on_page(e))
+
+    def mouseDoubleClickEvent(self, e):
+        super().mouseDoubleClickEvent(self._on_page(e))
 
     before_typing = None                     # called just before a typed letter goes in (journal time stamps)
 
@@ -1399,13 +1512,17 @@ class LinedTextEdit(QTextEdit):
             cur.insertBlock(self.line_fmt)
             cur.endEditBlock()
             self.setTextCursor(cur)
-            self.ensureCursorVisible()
+            if self.pinned is None:
+                self.ensureCursorVisible()
             return
         super().keyPressEvent(e)
 
     def keep_on_lines(self):
         """A safety net: any line that's lost the ruled height (pasted, undone…) gets it back."""
-        doc = self.document()
+        try:
+            doc = self.document()
+        except RuntimeError:
+            return
         b = doc.begin()
         while b.isValid():
             if b.blockFormat().lineHeightType() != QTextBlockFormat.LineHeightTypes.FixedHeight.value:
@@ -1417,10 +1534,68 @@ class LinedTextEdit(QTextEdit):
                 return
             b = b.next()
 
+    def paint_page(self):
+        """A journal page: its ruled lines, then just its own lines of the day, each whole. (Qt's own drawing
+        would let the tails of letters on the line before a page's first poke in at its top, and clip those
+        on its last.)"""
+        pg, T = self.page, self.page.app.T
+        p = QPainter(self.viewport())
+        p.setRenderHints(AA)
+        p.save()
+        p.translate(-self.dx, 0)
+        if pg.app.settings["rules"]:
+            for k in range(self.lines):
+                pg.paint_rule(p, k * pg.L + pg.base + pg.rule_gap)
+        if self.hint and self.document().isEmpty():
+            p.setFont(pg.app.fonts.hand)
+            p.setPen(T.faint)
+            p.drawText(QPointF(pg.x0, pg.base), self.hint)
+        p.restore()
+        off, L = self.pinned, pg.L
+        p.translate(0, -off)
+        p.setPen(T.ink)                             # (letters and the cursor are drawn with the pen)
+        doc, lay, cur = self.document(), self.document().documentLayout(), self.textCursor()
+        # only lines starting on this page (a handwritten "g" on the line above the page's first reaches down
+        # into it): drawn a paragraph at a time, the clip saying which of its lines. Qt also draws the one line
+        # just above a clip, so the clip starts below the page's first line: that's the one it adds.
+        top, bottom = off + L / 2, off + (self.lines - .5) * L
+        h = QFontMetricsF(pg.app.fonts.hand).height()
+        clip_top = off + h + L / 2
+        clip = QRectF(0, clip_top, self.viewport().width(), bottom - clip_top)
+        s0, s1 = cur.selectionStart(), cur.selectionEnd()
+        caret = cur.position() if self.hasFocus() and self._blink_on else -1
+        fmt = QTextCharFormat()
+        fmt.setBackground(T.select)
+        fmt.setForeground(T.ink)
+        b = doc.begin()
+        while b.isValid():
+            r = lay.blockBoundingRect(b)
+            if r.top() > off + self.lines * L:
+                break
+            if r.bottom() > top:                       # (a paragraph ending on the page before isn't drawn)
+                bl, bs = b.layout(), b.position()
+                sels = []
+                a, z = max(s0, bs), min(s1, bs + b.length() - 1)
+                if s1 > s0 and a < z:
+                    fr = QTextLayout.FormatRange()
+                    fr.start, fr.length, fr.format = a - bs, z - a, fmt
+                    sels.append(fr)
+                bl.draw(p, QPointF(0, 0), sels, clip)
+                if bs <= caret < bs + b.length():
+                    ln = bl.lineForTextPosition(caret - bs)
+                    if ln.isValid() and top - L <= bl.position().y() + ln.y() < bottom:
+                        bl.drawCursor(p, QPointF(0, 0), caret - bs, 2)
+            b = b.next()
+        p.end()
+
     def paintEvent(self, e):
+        if self.pinned is not None:
+            self.paint_page()
+            return
         pg = self.page
         p = QPainter(self.viewport())
         p.setRenderHints(AA)
+        p.translate(-self.dx, 0)
         off = self.verticalScrollBar().value()
         if pg.app.settings["rules"]:
             k = max(0, int(off // pg.L))
@@ -1685,16 +1860,20 @@ class Content:
 
 
 class JournalContent(Content):
-    def __init__(self, page, date, page_no, turn):
+    """One page of a day. A day's writing runs over as many pages as it needs, like a real book: part 0 is
+    its first page, with the date; parts 1, 2… carry on. The pages of a day showing at once share its text."""
+
+    def __init__(self, page, date, page_no, turn, part=0):
         super().__init__(page)
-        self.date, self.page_no, self.turn = date, page_no, turn
+        self.date, self.page_no, self.turn, self.part = date, page_no, turn, part
         self.key = f"journal:{date.isoformat()}"
         self.corner = None
         self.edit = None
 
     def setup(self):
-        pg, store, app = self.page, self.app.store.journal, self.app
+        pg, store, app, book = self.page, self.app.store.journal, self.app, self.book
         key = self.date.isoformat()
+        self.n_parts = book.parts_of(self.date)
 
         def changed(txt):
             if txt.strip():
@@ -1702,21 +1881,57 @@ class JournalContent(Content):
             else:
                 store.pop(key, None)
             app.schedule_save()
+            n = book.parts_of(self.date)
+            if n != self.n_parts:                   # it now runs onto another page (or one less)
+                self.n_parts = n
+                book.pages_changed()
 
-        hint = "Dear diary…" if self.date == dt.date.today() else ""
-        self.edit = LinedTextEdit(pg, store.get(key, ""), changed, hint)
-        self.edit.setGeometry(0, pg.ty, pg.w, pg.h - pg.ty - 46)
+        hint = "Dear diary…" if self.date == dt.date.today() and not self.part else ""
+        self.doc = doc = book.journal_doc(self.date, store.get(key, ""), lambda: LinedTextEdit.make_doc(pg, store.get(key, "")))
+        self.edit = LinedTextEdit(pg, "", changed, hint, doc=doc)
+        self.lpp = book.lines_per_page()
+        self.edit.dx = int(pg.x0 - book.left.x0)
+        self.edit.setGeometry(self.edit.dx, pg.ty, pg.w, self.lpp * pg.L + pg.L // 2)   # + room for tails
+        self.edit.pin(self.part * self.lpp * pg.L, self.lpp)
         self.edit.before_typing = self.stamp_if_new
-        self.stamps = StampHighlighter(self.edit.document(), self.T.pencil)
+        if not getattr(doc, "stamps", None):
+            doc.stamps = StampHighlighter(doc, self.T.pencil)
+        self.edit.cursorPositionChanged.connect(self.cursor_moved)
         self.edit.show()
         self.widgets.append(self.edit)
         if self.turn:
             self.corner = DogEar(pg, self.turn)
 
+    def teardown(self):
+        if self.edit is not None:
+            self.edit.detach()
+            self.edit.pinned = None
+        super().teardown()
+        if self.edit is not None:
+            self.book.release_doc(self.date, self.doc)
+
+    def line_of_cursor(self):
+        """Which line of the day the cursor's on (0 = the day's first)."""
+        r = self.edit.cursorRect()
+        return int((r.top() + r.height() / 2 + (self.edit.pinned or 0)) // self.page.L)
+
+    def cursor_moved(self):
+        """Writing past the bottom of the page (or back up past its top): carry on on the page it's on now."""
+        if not self.edit.hasFocus() or self.book.flipping:
+            return
+        part = self.line_of_cursor() // self.lpp
+        if part != self.part:
+            QTimer.singleShot(0, lambda: self.book.follow_writing(self.date))
+
     def paint(self, p):
         pg, T, f, d = self.page, self.T, self.f, self.date
-        tw = pg.paint_header(p, f"{d:%A}", f"{d:%B} {d.day}, {d.year}")
-        if d == dt.date.today():
+        if self.part:                                   # a day carrying on: no new date, just where it's from
+            tw = pg.paint_header(p, "", f"{d:%A}, {d:%B} {d.day}, continued")
+        else:
+            tw = pg.paint_header(p, f"{d:%A}", f"{d:%B} {d.day}, {d.year}")
+        if self.lpp:                                    # the ruled lines below the writing
+            pg.draw_rules(p, 0, start_k=self.lpp)
+        if d == dt.date.today() and not self.part:
             fm = QFontMetricsF(f.stamp)
             sw, sh = fm.horizontalAdvance("today") + 18, fm.height() + 6
             p.save()
@@ -1810,9 +2025,16 @@ class JournalContent(Content):
             self.hover = None
             self.page.update()
 
+    lpp = 0
+
     def focus(self):
-        self.edit.setFocus()
-        self.edit.moveCursor(QTextCursor.MoveOperation.End)
+        """Write on this page: at the end of what's on it."""
+        ed = self.edit
+        ed.setFocus()
+        if self.part == self.n_parts - 1:
+            ed.moveCursor(QTextCursor.MoveOperation.End)
+        else:
+            ed.setTextCursor(ed.cursorForPosition(QPoint(int(self.page.x1 - ed.dx) - 2, int(self.lpp * self.page.L - self.page.L / 2))))
 
 
 class WaitingContent(Content):
@@ -3785,7 +4007,7 @@ class BookWindow(QWidget):
         self.vault_show = False
         self.hover = None
         self.start = app.journal_start()
-        self.spread = self.spread_for(dt.date.today())
+        self.spread = 0
         self._notes_timer = QTimer(self)
         self._notes_timer.setSingleShot(True)
         self._notes_timer.setInterval(300)
@@ -3822,6 +4044,7 @@ class BookWindow(QWidget):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(lambda: self.app.open_find())
+        self.spread = self.today_spread()                # (needs the pages, to know how much fits on one)
         self.render_spread()
 
     # -- page numbers
@@ -3845,34 +4068,196 @@ class BookWindow(QWidget):
             return forward_side
         return "right" if forward_side == "left" else "left"
 
+    # A day's writing takes as many pages as it needs (part 0, 1, …); days with nothing written take one.
+    def lines_per_page(self):
+        pg = self.left
+        return max(1, int((pg.h - pg.ty - 46) // pg.L))
+
+    def lines_of(self, text):
+        """How many ruled lines some writing takes on a page, wrapping as the page does."""
+        if not text:
+            return 0
+        cache = self.__dict__.setdefault("_lines", {})
+        if text not in cache:
+            if len(cache) > 5000:
+                cache.clear()
+            doc = LinedTextEdit.make_doc(self.left, text)
+            doc.setTextWidth(self.left.w)
+            doc.documentLayout().documentSize()
+            n, b = 0, doc.begin()
+            while b.isValid():
+                n += max(1, b.layout().lineCount())
+                b = b.next()
+            doc.deleteLater()
+            cache[text] = n
+        return cache[text]
+
+    def line_at(self, text, pos):
+        """The line (0 = first) that a place in some writing is on."""
+        return max(0, self.lines_of(text[:pos] + "|") - 1)
+
+    def parts_of(self, d):
+        return max(1, -(-self.lines_of(self.app.store.journal.get(d.isoformat(), "")) // self.lines_per_page()))
+
+    def day_index(self, d):
+        """Where a day comes in the book, counting one page a day (0 = the first)."""
+        return (dt.date.today() - d).days if self.newest_first() else (d - self.start).days
+
+    def day_at(self, i):
+        return dt.date.today() - dt.timedelta(days=i) if self.newest_first() else self.start + dt.timedelta(days=i)
+
+    def long_days(self):
+        """[(day index, extra pages)] for the days that run over more than one page, in book order."""
+        out = []
+        for key in self.app.store.journal:
+            try:
+                d = dt.date.fromisoformat(key)
+            except ValueError:
+                continue
+            i, n = self.day_index(d), self.parts_of(d)
+            if i >= 0 and n > 1:
+                out.append((i, n - 1))
+        return sorted(out)
+
+    def page_of(self, d, part=0):
+        """The page number a day's part is on (below 1: not in the book)."""
+        i = self.day_index(d)
+        if i < 0:
+            return i + 1
+        return i + 1 + part + sum(extra for j, extra in self.long_days() if j < i)
+
+    def leaf(self, page_no):
+        """(day, part) on a page."""
+        k = page_no - 1
+        for i, extra in self.long_days():
+            if k < i:
+                break
+            if k <= i + extra:
+                return self.day_at(i), k - i
+            k -= extra
+        return self.day_at(k), 0
+
     def date_for(self, page_no):
-        if self.newest_first():
-            return dt.date.today() - dt.timedelta(days=page_no - 1)
-        return self.start + dt.timedelta(days=page_no - 1)
+        return self.leaf(page_no)[0]
 
-    def page_of(self, d):
-        """The page number a date is on (below 1: not in the book)."""
-        return (dt.date.today() - d).days + 1 if self.newest_first() else (d - self.start).days + 1
+    def journal_doc(self, d, text, make):
+        """The text of a day, shared by the pages showing it (counted, so it goes when the last one does).
+        Made afresh if the day's writing has changed since (brought in from another PC, or imported)."""
+        docs = self.__dict__.setdefault("_docs", {})
+        doc = docs.get(d)
+        if doc is not None:
+            now = doc.toPlainText()
+            if (now if now.strip() else "") != text:
+                doc = None
+        if doc is None:
+            doc = docs[d] = make()
+            doc.users = 0
+        doc.users += 1
+        return doc
 
-    def go_to(self, d, sel=None):
-        """Turn to a date's page, and select some of what's written there (a search match), or go to its end."""
-        target = self.spread_for(d)
+    def release_doc(self, d, doc):
+        doc.users -= 1
+        if doc.users <= 0:
+            if self.__dict__.get("_docs", {}).get(d) is doc:
+                del self._docs[d]
+            doc.deleteLater()
+
+    def pages_changed(self):
+        """A day now runs onto one page more (or fewer): put the right pages out, after this keystroke."""
+        if not getattr(self, "_pages_pending", False):
+            self._pages_pending = True
+            QTimer.singleShot(0, self.sync_pages)
+
+    def sync_pages(self):
+        self._pages_pending = False
+        if self.mode != "journal" or self.flipping:
+            return
+        writing = next((pg.content for pg in (self.left, self.right) if isinstance(pg.content, JournalContent)
+                        and pg.content.edit.hasFocus()), None)
+        for page in (self.left, self.right):
+            c, no = page.content, self.page_on(page.side)
+            d, part = self.leaf(no) if no > 0 else (None, None)
+            if not (isinstance(c, JournalContent) and c.date == d and c.part == part and c.page_no == no) \
+                    and not (no <= 0 and isinstance(c, FlyleafContent)):
+                if c is writing:
+                    continue                            # never pull the page out from under the cursor
+                page.set_content(self.content_for(page))
+        if writing is not None:
+            self.follow_writing(writing.date)
+
+    def follow_writing(self, d):
+        """The cursor's on a line of a day that belongs on another page: write there, turning to it if need be."""
+        if self.mode != "journal" or self.flipping:
+            return
+        here = next((pg.content for pg in (self.left, self.right) if isinstance(pg.content, JournalContent)
+                     and pg.content.date == d and pg.content.edit.hasFocus()), None)
+        if here is None:
+            return
+        cur = here.edit.textCursor()
+        pos, anchor = cur.position(), cur.anchor()
+        part = min(here.line_of_cursor() // here.lpp, self.parts_of(d) - 1)
+        if part == here.part:
+            return
+
+        def land():
+            for page in (self.left, self.right):
+                c = page.content
+                if isinstance(c, JournalContent) and c.date == d and c.part == part:
+                    ed = c.edit
+                    ed.setFocus()
+                    cur = QTextCursor(ed.document())
+                    cur.setPosition(min(anchor, ed.document().characterCount() - 1))
+                    cur.setPosition(min(pos, ed.document().characterCount() - 1), QTextCursor.MoveMode.KeepAnchor)
+                    ed.setTextCursor(cur)
+                    return True
+            return False
+
+        if land():
+            return
+        no = self.page_of(d, part)
+        target = self.spread_of_page(no)
+        if target == self.spread:                      # its page isn't out yet (it's only just needed)
+            self.sync_pages()
+            land()
+            return
+
+        def change():
+            self.spread = target
+        self.flip(1 if target > self.spread else -1, change)
+        land()                                          # already laid out under the turning page: keep typing
+
+    def spread_of_page(self, p):
+        base = self.base()
+        return max(base, p - (p - base) % 2)
+
+    def today_spread(self):
+        """Where today's writing is up to: the spread with its last page."""
+        today = dt.date.today()
+        return self.spread_for(today, self.parts_of(today) - 1)
+
+    def go_to(self, d, sel=None, part=None):
+        """Turn to a date's page, and select some of what's written there (a search match), or go to its end
+        (or to one of its pages, part, when a day runs over several)."""
+        text = self.app.store.journal.get(d.isoformat(), "")
+        if part is None:
+            part = (self.line_at(text, sel[0]) // self.lines_per_page()) if sel else self.parts_of(d) - 1
+        part = max(0, min(part, self.parts_of(d) - 1))
+        target = self.spread_for(d, part)
 
         def show():
             for page in (self.left, self.right):
                 c = page.content
-                if isinstance(c, JournalContent) and c.date == d:
+                if isinstance(c, JournalContent) and c.date == d and c.part == part:
                     ed = c.edit
                     ed.setFocus()
-                    cur = ed.textCursor()
                     if sel:
+                        cur = ed.textCursor()
                         n = len(ed.toPlainText())
                         cur.setPosition(min(sel[0], n))
                         cur.setPosition(min(sel[1], n), QTextCursor.MoveMode.KeepAnchor)
+                        ed.setTextCursor(cur)
                     else:
-                        cur.movePosition(QTextCursor.MoveOperation.End)
-                    ed.setTextCursor(cur)
-                    ed.ensureCursorVisible()
+                        c.focus()
 
         if self.mode == "journal" and self.spread == target:
             show()
@@ -3885,13 +4270,8 @@ class BookWindow(QWidget):
 
         self.flip(d_, change, after=show)
 
-    def spread_for(self, d):
-        if self.newest_first():
-            p = (dt.date.today() - d).days + 1
-        else:
-            p = (d - self.start).days + 1
-        base = self.base()
-        return max(base, p - (p - base) % 2)
+    def spread_for(self, d, part=0):
+        return self.spread_of_page(self.page_of(d, part))
 
     # -- drawing the book (the parts that don't change are drawn once into a picture)
     def cover_outline(self, inset=0.0):
@@ -4317,7 +4697,8 @@ class BookWindow(QWidget):
                 turn = 1
             elif page.side == self.side_turning(-1) and self.spread > self.base():
                 turn = -1
-            return JournalContent(page, self.date_for(no), no, turn)
+            d, part = self.leaf(no)
+            return JournalContent(page, d, no, turn, part)
         left = page.side == "left"
         if mode == "todo":
             return TodoContent(page) if left else DoneContent(page)
@@ -4363,7 +4744,7 @@ class BookWindow(QWidget):
         self.flip(d, lambda: setattr(self, "mode", key), after=after)
 
     def go_today(self):
-        target = self.spread_for(dt.date.today())
+        target = self.today_spread()
         if self.mode == "journal" and self.spread == target:
             QToolTip.showText(QCursor.pos(), "You're already on today's page", self)
             self.focus_default()
@@ -4379,10 +4760,10 @@ class BookWindow(QWidget):
     def focus_default(self):
         if self.mode == "journal":
             key = f"journal:{dt.date.today().isoformat()}"
-            for page in (self.left, self.right):
-                if getattr(page.content, "key", None) == key:
-                    page.content.focus()
-                    return
+            mine = [page.content for page in (self.left, self.right) if getattr(page.content, "key", None) == key]
+            if mine:
+                max(mine, key=lambda c: c.part).focus()     # where today's writing is up to
+                return
         elif self.mode in ("todo", "passwords"):
             self.left.content.focus()
 
@@ -5513,7 +5894,7 @@ class App:
             ConfirmBox.tell(self, self.book, "Couldn't change that",
                             "Windows wouldn't let the journal change its start-up setting.")
         if key in ("newest_first", "title_page"):
-            self.book.spread = self.book.spread_for(dt.date.today())
+            self.book.spread = self.book.today_spread()
         self.schedule_save()
         self.book.left.update()
         self.book.right.update()
@@ -6188,7 +6569,7 @@ class App:
             return
         box = FindBox(self, self.book)
         if box.exec() == QDialog.DialogCode.Accepted and box.chosen:
-            self.book.go_to(box.chosen["date"], box.chosen.get("sel"))
+            self.book.go_to(box.chosen["date"], box.chosen.get("sel"), box.chosen.get("part"))
 
     def set_login_group(self, e, name):
         """Put a login in a group ("" takes it out of its group)."""
@@ -6417,7 +6798,7 @@ class App:
         self.book.activateWindow()
         if was_hidden:
             if self.book.mode == "journal" and getattr(self, "shown_on", None) != dt.date.today():
-                self.book.spread = self.book.spread_for(dt.date.today())   # it's a new day since: open at today
+                self.book.spread = self.book.today_spread()   # it's a new day since: open at today
                 self.book.render_spread()
             QTimer.singleShot(60, self.book.focus_default)
         self.shown_on = dt.date.today()

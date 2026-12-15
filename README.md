@@ -19,6 +19,10 @@ anti-aliased edges and text. Pages turn with a smooth 60fps animation.
 | --- | --- |
 | ![Sticky notes, with two peeled off onto the desktop](docs/screenshots/notes-rustic.png) | ![Find in your journal](docs/screenshots/find.png) |
 
+| A long day carries on to the next page |
+| --- |
+| ![A day's writing running from page 2 onto page 3](docs/screenshots/journal-continued.png) |
+
 | Settings | Filling a login in the browser | The browser menu |
 | --- | --- | --- |
 | ![Settings](docs/screenshots/settings-classic.png) | ![The autofill card in each theme](docs/screenshots/browser-card.png) | ![The extension's menu](docs/screenshots/browser-menu.png) |
@@ -65,13 +69,14 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 
 ## Using the book
 
-- **Write**: click anywhere on a page and type. Your words go straight onto the ruled lines in handwriting. Each page is one day, and everything saves as you type.
+- **Write**: click anywhere on a page and type. Your words go straight onto the ruled lines in handwriting. Each day starts on a new page, and everything saves as you type.
+- **Pages don't scroll, like a real book**: write past the bottom line of a page and your writing carries on at the top of the next page, turning the page over for you if it's on the other side. The page it carries on to says *Monday, December 14, continued* at the top, and the days after it move along a page. Delete enough and it goes back onto one page. The arrow keys move from one page to the next too, and clicking a long day's first page puts you at the end of what's on it.
 - **Time stamps**: when you start writing on today's page, the time goes on a line of its own above what you write (in pencil grey, the way Windows writes times: *21:42* or *9:42 pm*). Come back to it after half an hour or more and the next thing you write gets a new one. It's only added at the end of the page, never when you're changing something you wrote earlier, and never on other days' pages. Turn it off in **Settings → Time stamps**.
 - **Find** (**Ctrl+F**, or **find** at the top of any journal page): type words, a time, a date or a page number, and pick a result to turn to it.
-  - **Words** find every page with all of them, newest first, each with the time it was written under and the words around the match. Picking one turns to that page with the words selected.
+  - **Words** find every page with all of them, newest first, each with the time it was written under and the words around the match. Picking one turns to the page they're on (a long day's second page, if that's where they are) with the words selected.
   - **A time**: *9pm* (any time in that hour), *9:42 pm*, *21:30*, or *morning*, *afternoon*, *evening* or *night* finds the time stamps then. *9:30* on its own finds both 9:30 am and 9:30 pm.
   - **A date**: *today*, *yesterday*, *monday*, *14 Dec*, *Dec 14 2025*, *14/12* or *2026-12-14* offers **Go to** that day. With no year, it's the most recent one.
-  - **A page**: *page 12*, *p12* or just *12*.
+  - **A page**: *page 12*, *p12* or just *12*, including a page a long day carries on to.
   - Nothing typed lists your latest pages. Use the arrow keys and Enter, or click.
 - **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
 - **Turn pages**: click the curled corner at the bottom of a page, or press Page Up / Page Down.
