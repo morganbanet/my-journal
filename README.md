@@ -45,7 +45,7 @@ python journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.0.0.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.1.0.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
