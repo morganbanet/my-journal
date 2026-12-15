@@ -2,9 +2,6 @@
 data/
 *.dat
 
-# sounds: add your own (see the README)
-sounds/
-
 # build output
 installer/build/
 installer/Output/

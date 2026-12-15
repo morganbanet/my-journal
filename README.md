@@ -132,7 +132,7 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 - **Ruled lines** and **Margin line**: turn the lines on the pages on or off.
 - **Title page**: show or hide the "My Journal" page at the front. When it's hidden, page 1 sits on the left.
 - **Flip the book**: read it back to front. Today is page 1, and pages turn the other way: click the curled corner on the left page to go back to earlier days, and the corner on the right page to come forward again.
-- **Typing sounds**: keyboard sounds as you type in the journal, the to-do list and sticky notes. The app plays `.wav` files from a `sounds` folder next to `journal.pyw`: `key*.wav`, `space*.wav` and `enter*.wav` for typing, `page*.wav` for a page turn and `pop*.wav` for a sticky note. **This repository doesn't include any sounds**, so add your own (each kind can have several files, picked at random). Without them the app is silent.
+- **Typing sounds**: keyboard sounds as you type in the journal, the to-do list and sticky notes. The app plays `.wav` files from a `sounds` folder next to `journal.pyw`: `key*.wav`, `space*.wav` and `enter*.wav` for typing, `page*.wav` for a page turn and `pop*.wav` for a sticky note. Each kind can have several files, picked at random, so you can swap in your own. Without the folder the app is silent.
 - **Page turn sound**: the sound of a real page turning, whenever a page turns.
 - **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.
 - **Sound volume**: drag the slider to set how loud the typing and page sounds are. You hear a key as you slide it.
