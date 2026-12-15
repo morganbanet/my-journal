@@ -624,14 +624,39 @@ def wrap_text(fm, text, width):
     for para in text.split("\n"):
         cur = ""
         for word in para.split(" "):
-            trial = f"{cur} {word}" if cur else word
-            if not cur or fm.horizontalAdvance(trial) <= width:
-                cur = trial
-            else:
-                lines.append(cur)
-                cur = word
+            pieces = break_word(fm, word, width) if fm.horizontalAdvance(word) > width else [word]
+            for j, piece in enumerate(pieces):
+                trial = f"{cur} {piece}" if cur else piece
+                if j == 0 and (not cur or fm.horizontalAdvance(trial) <= width):
+                    cur = trial
+                else:
+                    if cur:
+                        lines.append(cur)
+                    cur = piece
         lines.append(cur)
     return lines or [""]
+
+
+def break_word(fm, word, width):
+    """A word too long for a line, in line-sized pieces: broken after a / or - where it can be, else
+    between letters."""
+    parts, cur = [], ""
+    for tok in re.split(r"(?<=[/\\\-–—_.])", word):
+        while tok:
+            if fm.horizontalAdvance(cur + tok) <= width:
+                cur, tok = cur + tok, ""
+            elif cur:
+                parts.append(cur)
+                cur = ""
+            else:                                          # wider than the line on its own: as much as fits
+                n = 1
+                while n < len(tok) and fm.horizontalAdvance(tok[:n + 1]) <= width:
+                    n += 1
+                parts.append(tok[:n])
+                tok = tok[n:]
+    if cur:
+        parts.append(cur)
+    return parts or [word]
 
 
 def rounded_path(x1, y1, x2, y2, r, step):
@@ -1003,6 +1028,7 @@ class Store:
         self.journal = {}   # "YYYY-MM-DD" -> text
         self.todos = []     # {id, text, done, created}
         self.notes = []     # {id, text, color, x, y, w, h, visible, pinned}
+        self.shop_lists = []    # archived shopping lists, kept as they were: {id, archived, items: [{text, got}]}
         self.vault = None   # saved logins: sealed with the Passwords password, base64
         self.vault_sites = []   # Autofill.tag() of each login's site, for "there's a login here" while locked
         self.settings = {}
@@ -1124,6 +1150,16 @@ class Store:
         self.journal.update(raw.get("journal", {}))
         self.todos[:] = raw.get("todos", [])
         self.notes[:] = raw.get("notes", [])
+        self.shop_lists[:] = raw.get("shop_lists", [])
+        old = [t for t in self.todos if t.get("done") and t.get("when") == "shop"]
+        if old:                                 # shopping archived item by item (for a while): whole lists now
+            groups = {}
+            for t in old:
+                groups.setdefault(t.get("archived") or t.get("done_at") or "", []).append(t)
+            for when, ts in sorted(groups.items(), reverse=True):
+                self.shop_lists.append({"id": new_id(), "archived": when or dt.datetime.now().isoformat(timespec="seconds"),
+                                        "items": [{"text": t.get("text", ""), "got": True} for t in ts]})
+            self.todos[:] = [t for t in self.todos if not any(t is o for o in old)]
         self.vault = raw.get("vault")       # saved logins, sealed with their own password (or None)
         self.vault_sites = list(raw.get("vault_sites") or [])
         for note in self.notes:                 # the old bright yellow is now a soft cream
@@ -1144,6 +1180,8 @@ class Store:
     def payload(self):
         out = {"version": 2, "journal": self.journal, "todos": self.todos,
                "notes": self.notes, "settings": self.settings}
+        if self.shop_lists:
+            out["shop_lists"] = self.shop_lists
         if self.vault:
             out["vault"] = self.vault
             if self.vault_sites:
@@ -1157,7 +1195,7 @@ class Store:
 
     def has_words(self):
         """Anything written in this copy: pages, to-dos, sticky notes or saved logins."""
-        return bool(any((v or "").strip() for v in self.journal.values()) or self.todos
+        return bool(any((v or "").strip() for v in self.journal.values()) or self.todos or self.shop_lists
                     or any((n.get("text") or "").strip() for n in self.notes) or self.vault)
 
     def snapshot(self):
@@ -2308,21 +2346,19 @@ def todo_menu(content, t, edit, e):
     m = paper_menu(content.app, content.page)
     m.addAction("Edit", edit)
     shop = not t["done"] and todo_section(t) == "shop"
-    bought = t["done"] and todo_section(t) == "shop"      # (archived shopping)
     if shop:
         m.addAction("Not got yet" if t.get("got") else "Got it", lambda: book.toggle_todo(t))
-    elif bought:
-        m.addAction("Back on the shopping list", lambda: book.unarchive_shopping(t))
     else:
         m.addAction("Not done yet" if t["done"] else "Mark as done", lambda: book.toggle_todo(t))
     if not t["done"]:
         for key, name in SECTIONS_TODO:
             if key != todo_section(t):
                 m.addAction(f"Move to {name}", lambda key=key: book.move_todo(t, key))
+    if shop:
+        m.addAction("Archive the whole list", book.archive_shopping)
     if shop and shopping_got(book.app):
-        m.addAction("Archive ticked-off shopping", book.archive_shopping)
         m.addAction("Clear ticked-off shopping", book.clear_shopping)
-    if t["done"] and not bought:
+    if t["done"]:
         if t.get("archived"):
             m.addAction("Back to Done", lambda: book.archive_todo(t, False))
         else:
@@ -2452,7 +2488,7 @@ class TodoContent(Content):
             out.append((QRectF(self.tx, top, self.tw, len(lines) * pg.L), ("text", t["id"]),
                         lambda t=t, k=k: self.start_edit(t, k)))
             out.append((self.box_rect(k).adjusted(-5, -5, 5, 5), ("box", t["id"]),
-                        lambda t=t: self.book.toggle_todo(t)))
+                        lambda t=t: self.book.tick(t, [r[0] for r in self.rows])))
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]),
                         lambda t=t: self.book.delete_todo(t)))
         out.append((self.find_rect(), ("find", None), self.app.open_find))
@@ -2669,8 +2705,6 @@ class DoneContent(Content):
         self.rows, k = [], 0
         for t in shown:
             when = when_text(t.get("done_at"))
-            if archive and todo_section(t) == "shop":     # shopping: when it was archived
-                when = "archived " + when_text(t.get("archived"))
             ww = self.sfm.horizontalAdvance(when) + 14 if when else 0
             lines = wrap_text(self.fm, t["text"], self.tw - ww)
             self.rows.append((t, k, lines, when))
@@ -2777,7 +2811,7 @@ class DoneContent(Content):
             top = pg.row_top(k) - self.scroll
             out.append((QRectF(self.tx, top, self.tw, len(lines) * pg.L), ("text", t["id"]), None))
             out.append((QRectF(pg.x0 - 5, pg.baseline(k) - self.b - 4 - self.scroll, self.b + 10, self.b + 10),
-                        ("box", t["id"]), lambda t=t: self.book.toggle_todo(t)))
+                        ("box", t["id"]), lambda t=t: self.book.tick(t, [r[0] for r in self.rows])))
             out.append((QRectF(pg.x1 - 16, top, 22, pg.L), ("del", t["id"]), lambda t=t: self.book.delete_todo(t)))
         if len(self.rows) > 1:
             out.append((self.order_rect(), ("order", None), self.book.flip_todo_order))
@@ -2984,6 +3018,155 @@ class NoteListContent(Content):
                              ("delete all", pg.x0 + 180, ("all", -1))):
             p.setPen(shade(T.red, .75) if self.hover == key else T.red)
             p.drawText(QPointF(x, y), text)
+
+
+def list_stamp(iso):
+    """When a shopping list was archived, in full: "Tue 15 Dec, 04:50" ("... 2025, ..." from other years)."""
+    try:
+        d = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return ""
+    year = f" {d.year}" if d.year != dt.date.today().year else ""
+    return f"{d:%a} {d.day} {d:%b}{year}, {time_text(d)}"
+
+
+class ShopArchiveContent(Content):
+    """The To-Do pages turned to the shopping lists you've archived: each kept just as it was, a little note
+    dated and timed, newest first. Two columns on each page; right-click one to put it back or delete it."""
+    scrollbar = True
+    GAP = 24
+
+    def setup(self):
+        pg = self.page
+        L = pg.L
+        self.fm = QFontMetricsF(self.f.hand)
+        self.b = L * .5
+        cw = (pg.x1 - pg.x0 - self.GAP) / 2
+        self.tx_off = 18 + self.b + 12
+        tw = cw - self.tx_off - 16
+        lists = sorted(self.app.store.shop_lists, key=lambda x: x.get("archived") or "", reverse=True)
+        self.n = len(lists)
+        y0 = pg.ty + 26
+        cols = [y0] * 4                                  # left page: columns 0 and 1; right page: 2 and 3
+        mine = (0, 1) if pg.side == "left" else (2, 3)
+        self.cards = []
+        for lst in lists:
+            rows, k = [], 0
+            for it in lst.get("items", []):
+                lines = wrap_text(self.fm, it.get("text", ""), tw)
+                rows.append((it, k, lines))
+                k += len(lines)
+            h = 56 + max(1, k) * L + 14
+            c = min(range(4), key=lambda i: (cols[i], i))
+            if c in mine:
+                x = pg.x0 + (c - mine[0]) * (cw + self.GAP)
+                self.cards.append((lst, QRectF(x, cols[c], cw, h), rows))
+            cols[c] += h + 34
+        bottom = max(cols[i] for i in mine)
+        self.max_scroll = max(0.0, bottom - (pg.h - 30))
+        self.scroll = min(self.scroll, self.max_scroll)
+
+    def door_rect(self):
+        sfm = QFontMetricsF(self.f.hand_small)
+        y = self.page.ty - 18 - self.scroll
+        return QRectF(self.page.x0, y - sfm.ascent() - 3, sfm.horizontalAdvance("‹ back to To-Do") + 4, sfm.height() + 6)
+
+    def items(self):
+        out = [(r.translated(0, -self.scroll), ("list", lst["id"]), None) for lst, r, _ in self.cards]
+        if self.page.side == "left":
+            out.append((self.door_rect(), ("back", None), lambda: self.book.show_shop_archive(False)))
+        return out
+
+    def move(self, e):
+        super().move(e)
+        if self.hover and self.hover[0] == "list":
+            self.page.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def context(self, e):
+        key, _ = self.hit(e.position())
+        if not key or key[0] != "list":
+            return
+        lst = next(x for x, _, _ in self.cards if x["id"] == key[1])
+        m = paper_menu(self.app, self.page)
+        m.addAction("Put back on the shopping list", lambda: self.book.restore_shop_list(lst))
+        m.addSeparator()
+        m.addAction("Delete", lambda: self.book.delete_shop_list(lst))
+        m.exec(e.globalPosition().toPoint())
+
+    def paint(self, p):
+        pg, T, f = self.page, self.T, self.f
+        if pg.side == "left":
+            pg.paint_header(p, "Shopping Lists", "archived, newest first", self.scroll)
+            r = self.door_rect()
+            p.setFont(f.hand_small)
+            p.setPen(shade(T.red, .75) if self.hover == ("back", None) else qc(T.red, 210))
+            p.drawText(QPointF(r.left() + 2, pg.ty - 18 - self.scroll), "‹ back to To-Do")
+        else:
+            pg.paint_header(p, "", f"{self.n} list{'' if self.n == 1 else 's'}" if self.n else None, self.scroll)
+        pg.draw_rules(p, self.scroll)
+        if not self.n and pg.side == "left":
+            p.setFont(f.hand)
+            p.setPen(T.faint)
+            p.drawText(QPointF(pg.x0, pg.baseline(0)), "no lists archived yet")
+        for lst, r, rows in self.cards:
+            self.paint_card(p, lst, r.translated(0, -self.scroll), rows)
+
+    def paint_card(self, p, lst, r, rows):
+        T, f, L = self.T, self.f, self.page.L
+        if r.bottom() < 0 or r.top() > self.page.h:
+            return
+        seed = lst["id"]
+        tilt = (sum(map(ord, seed)) % 7 - 3) * .45         # each one sits a little askew, its own way
+        if self.hover == ("list", seed):
+            r = r.translated(0, -2)
+        card = ShopCard(r, "shopping" + seed)
+        c = note_tint(T, NOTE_COLORS["Cream"])
+        p.save()
+        p.translate(r.center())
+        p.rotate(tilt)
+        p.translate(-r.center())
+        if T.torn:
+            card.paint_rustic(p, T, c)
+        elif T.cafe:
+            card.paint_cafe(p, T, c)
+        else:
+            card.paint_classic(p, T, c)
+        y = r.top() + 38                                   # when it was archived
+        p.setFont(f.hand)
+        p.setPen(T.ink)
+        stamp = list_stamp(lst.get("archived"))
+        day, _, time = stamp.rpartition(", ")
+        p.drawText(QPointF(r.left() + 18, y), day)
+        w = self.fm.horizontalAdvance(day)
+        p.setPen(QPen(qc(T.ink, 170), 1.3))
+        p.drawLine(QPointF(r.left() + 18, y + 4), QPointF(r.left() + 18 + w + 6, y + 3))
+        p.setFont(f.hand_small)
+        p.setPen(T.pencil)
+        p.drawText(QPointF(r.left() + 18 + w + 14, y), time)
+        top = r.top() + 56
+        if self.app.settings["rules"]:
+            p.setPen(QPen(qc(T.rule, 150), 1))
+            for k in range(max(1, sum(len(lines) for _, _, lines in rows))):
+                ry = top + k * L + self.app.base + 4.5
+                p.drawLine(QPointF(r.left() + 12, ry), QPointF(r.right() - 12, ry))
+        asc = self.fm.ascent()
+        tx = r.left() + self.tx_off
+        for it, k, lines in rows:
+            got = bool(it.get("got"))
+            by0 = top + k * L + self.app.base
+            paint_checkbox(p, T, QRectF(r.left() + 18, by0 - self.b + 1, self.b, self.b), got, f"{seed}{k}")
+            p.setFont(f.hand)
+            for j, line in enumerate(lines):
+                by = by0 + j * L
+                p.setPen(T.pencil if got else T.ink)
+                p.drawText(QPointF(tx, by), line)
+                if got:
+                    pen = QPen(qc(T.ink, 210), 1.6)
+                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(pen)
+                    lw = self.fm.horizontalAdvance(line)
+                    p.drawLine(QPointF(tx - 3, by - asc * .3 + 1), QPointF(tx + lw + 4, by - asc * .34 - 1))
+        p.restore()
 
 
 def make_password(n=20):
@@ -4099,6 +4282,7 @@ class BookWindow(QWidget):
         self.todo_drafts = {}       # To-Do: what's typed on Today's and Soon's "add a task" lines
         self.todo_focus = "today"   # ...and which one to go back to
         self.todo_archive = False   # To-Do: the Done page showing the archive
+        self.shop_archive = False   # To-Do: both pages showing the archived shopping lists
         self.todo_flash = None      # ...and the task just picked in Find, highlighted for a moment
         self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
         self.vault_closed = set()   # ...and the groups folded away
@@ -4823,6 +5007,8 @@ class BookWindow(QWidget):
             return JournalContent(page, d, no, turn, part)
         left = page.side == "left"
         if mode == "todo":
+            if self.shop_archive:
+                return ShopArchiveContent(page)
             return TodoContent(page) if left else DoneContent(page)
         if mode == "notes":
             return PadsContent(page) if left else NoteListContent(page)
@@ -4865,7 +5051,7 @@ class BookWindow(QWidget):
         if key == "passwords":
             # once the page turn has fully finished: a box opened inside it would never fade in
             after = lambda: (self.focus_default(), QTimer.singleShot(0, self.app.passwords_opened))
-        self.flip(d, lambda: setattr(self, "mode", key), after=after)
+        self.flip(d, lambda: (setattr(self, "mode", key), setattr(self, "shop_archive", False)), after=after)
 
     def go_today(self):
         target = self.today_spread()
@@ -4909,20 +5095,49 @@ class BookWindow(QWidget):
                 self.left.content.focus()
 
     def toggle_todo(self, t):
+        self.set_ticked(t, not self.ticked(t))
+        self.todos_changed()
+
+    @staticmethod
+    def ticked(t):
+        """Is its box ticked: done (or, on the shopping list, got)?"""
+        return bool(t.get("got")) if not t["done"] and todo_section(t) == "shop" else bool(t["done"])
+
+    @staticmethod
+    def set_ticked(t, on):
+        now = dt.datetime.now().isoformat(timespec="seconds")
         if not t["done"] and todo_section(t) == "shop":  # shopping: crossed out where it is, not sent to Done
-            if t.get("got"):
-                t.pop("got", None)
+            if on:
+                t["got"] = t.get("got") or now
             else:
-                t["got"] = dt.datetime.now().isoformat(timespec="seconds")
-            self.todos_changed()
+                t.pop("got", None)
             return
-        t["done"] = not t["done"]
-        if t["done"]:
-            t["done_at"] = dt.datetime.now().isoformat(timespec="seconds")
-        else:
+        if on and not t["done"]:
+            t["done"], t["done_at"] = True, now
+        elif not on and t["done"]:
+            t["done"] = False
             t.pop("done_at", None)
             t.pop("archived", None)
-        self.todos_changed()
+
+    def tick(self, t, order):
+        """A click on a task's box: tick it, or untick it. With Shift held, every box from the last one clicked
+        (in the same list, order) to this one goes the same way as this one."""
+        ids = [x["id"] for x in order]
+        anchor, was = getattr(self, "tick_anchor", (None, []))
+        shift = QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier
+        if shift and anchor != t["id"] and anchor in was and t["id"] in was:
+            # (the list as it was at that first click: a ticked task has moved off the To-Do page since)
+            i, j = sorted((was.index(anchor), was.index(t["id"])))
+            want = not self.ticked(t)
+            by_id = {x["id"]: x for x in self.app.store.todos}
+            for tid in was[i:j + 1]:
+                if tid in by_id:
+                    self.set_ticked(by_id[tid], want)
+            self.tick_anchor = (t["id"], was)
+            self.todos_changed()
+            return
+        self.tick_anchor = (t["id"], ids)
+        self.toggle_todo(t)
 
     def archive_todo(self, t, put_away=True):
         """Put a crossed-off task away in the archive, or bring it back to the Done page."""
@@ -5031,19 +5246,40 @@ class BookWindow(QWidget):
         self.todos_changed()
 
     def archive_shopping(self):
-        """What's been ticked off the shopping list goes into the archive, stamped with when it was archived."""
-        now = dt.datetime.now().isoformat(timespec="seconds")
-        for t in shopping_got(self.app):
-            t["done"] = True
-            t["done_at"] = t.get("got") or now
-            t["archived"] = now
+        """The whole shopping list, as it is (ticked-off things and all), put away in the shopping archive,
+        dated and timed. The list starts again empty."""
+        store = self.app.store
+        items = [t for t in store.todos if not t["done"] and todo_section(t) == "shop"]
+        if not items:
+            return
+        store.shop_lists.insert(0, {"id": new_id(), "archived": dt.datetime.now().isoformat(timespec="seconds"),
+                                    "items": [{"text": t["text"], "got": bool(t.get("got"))} for t in items]})
+        store.todos[:] = [t for t in store.todos if not any(t is i for i in items)]
         self.todos_changed()
 
-    def unarchive_shopping(self, t):
-        """An archived shopping item back on the list, still to get."""
-        t["done"] = False
-        for key in ("done_at", "archived", "got"):
-            t.pop(key, None)
+    def show_shop_archive(self, on):
+        self.shop_archive = on
+        self.render_spread()
+
+    def restore_shop_list(self, lst):
+        """An archived list's things back on the shopping list (after anything on it now)."""
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        for it in lst.get("items", []):
+            t = {"id": new_id(), "text": it.get("text", ""), "done": False, "when": "shop", "created": now}
+            if it.get("got"):
+                t["got"] = now
+            self.app.store.todos.append(t)
+        self.app.store.shop_lists[:] = [x for x in self.app.store.shop_lists if x is not lst]
+        if not self.app.store.shop_lists:
+            self.shop_archive = False
+        self.todos_changed()
+
+    def delete_shop_list(self, lst):
+        if not ConfirmBox.ask(self.app, self, "Delete this shopping list?",
+                              f"The list from {list_stamp(lst.get('archived'))} will be gone for good.",
+                              yes="Delete it", no="Keep it"):
+            return
+        self.app.store.shop_lists[:] = [x for x in self.app.store.shop_lists if x is not lst]
         self.todos_changed()
 
     def clear_shopping(self):
@@ -5238,6 +5474,23 @@ class NotePaper:
             paint_washi_strip(p, r.left() + 10, r.top() + 2, 54, 17, -38, tape, seed % 2 == 0, seed)
             paint_washi_strip(p, r.right() - 10, r.top() + 2, 54, 17, 38, tape, seed % 2 == 0, seed + 1)
 
+
+
+class ShopCard(NotePaper):
+    """An archived shopping list, drawn as the little note it was (clip, tack or tape and all)."""
+
+    def __init__(self, rect, seed):
+        self.rect, self.seed = rect, seed
+
+    def paper(self):
+        return self.rect
+
+    def paper_seed(self):
+        return self.seed
+
+    def paint_clip(self, p, T, x, y):
+        """Classic: the clip at its top right, clear of the date."""
+        NotePaper.paint_clip(self, p, T, self.rect.right() - 34, y)
 
 
 class StickyNote(NotePaper, QWidget):
@@ -5529,7 +5782,7 @@ class ShoppingNote(NotePaper, QWidget):
     TUCK = 30                            # how much of it stays in between the pages when it's out
     IN = 8                               # where it goes in: this far inside the page block's outer edge
     UNDER = 4                            # it's tucked in under the top 4 sheets
-    PEEK = 30                            # how far its corner pokes out when it's tucked away
+    PEEK = 46                            # how far its corner pokes out when it's tucked away
     TOP = 52                             # the paper's top to its first line
     bare = True                          # (tucked in the book: no clip, tack or tape)
     TILTS = (-9.0, -12.0, -2.2)          # gone, tucked away (askew, so just a corner pokes out), out
@@ -5667,7 +5920,7 @@ class ShoppingNote(NotePaper, QWidget):
 
     def wanted(self):
         b = self.book
-        return b.mode == "todo" and not self.app.waiting_for_password()
+        return b.mode == "todo" and not b.shop_archive and not self.app.waiting_for_password()
 
     def refresh(self):
         """After the book's pages are put out: tuck in (or go in all the way) with the To-Do pages, and list
@@ -5686,7 +5939,7 @@ class ShoppingNote(NotePaper, QWidget):
         self.fm = QFontMetricsF(self.app.fonts.hand)
         self.b = L * .5
         self.tx = self.M + 18 + self.b + 12
-        self.tw = self.vis_right() - 12 - self.tx
+        self.tw = self.vis_right() - 20 - self.tx         # (clear of the page edges, torn ones too)
         self.rows, k = [], 0
         for t in self.app.store.todos:
             if not t["done"] and todo_section(t) == "shop":
@@ -5695,7 +5948,7 @@ class ShoppingNote(NotePaper, QWidget):
                 k += len(lines)
         self.new_k = k
         self.got = bool(shopping_got(self.app))
-        content = (k + 1 + (2 if self.got else 0)) * L
+        content = (k + 1 + (1 if self.rows else 0) + (1 if self.got else 0) + (1 if self.app.store.shop_lists else 0)) * L
         bk = self.book
         foot = self.foot()
         ph = max(self.TOP + 4 * L + 18 + foot, min(self.TOP + content + 18 + foot, bk.H - 150))
@@ -5748,15 +6001,20 @@ class ShoppingNote(NotePaper, QWidget):
     def box_rect(self, k):
         return QRectF(self.M + 18, self.baseline(k) - self.b + 1, self.b, self.b)
 
-    def archive_rect(self):
-        w = QFontMetricsF(self.app.fonts.hand_small).horizontalAdvance("archive ticked") + 4
-        y = self.baseline(self.new_k + 1)
+    def link_rect(self, label, k):
+        w = QFontMetricsF(self.app.fonts.hand_small).horizontalAdvance(label) + 4
+        y = self.baseline(k)
         return QRectF(self.tx - 2, y - self.app.line_h * .7, w, self.app.line_h * .9)
 
+    def archive_rect(self):
+        return self.link_rect("archive this list", self.new_k + 1)
+
     def clear_rect(self):
-        w = QFontMetricsF(self.app.fonts.hand_small).horizontalAdvance("clear ticked") + 4
-        y = self.baseline(self.new_k + 2)
-        return QRectF(self.tx - 2, y - self.app.line_h * .7, w, self.app.line_h * .9)
+        return self.link_rect("clear ticked", self.new_k + (2 if self.rows else 1))
+
+    def past_rect(self):
+        """Under the other links: the way to the lists archived before."""
+        return self.link_rect("past lists ›", self.new_k + 1 + (1 if self.rows else 0) + (1 if self.got else 0))
 
     def heading_y(self):
         return self.paper().top() + 38
@@ -5773,6 +6031,8 @@ class ShoppingNote(NotePaper, QWidget):
     def hit(self, pos):
         if self.tuck_rect().contains(pos):
             return ("tuck", None)
+        if self.app.store.shop_lists and self.past_rect().contains(pos):
+            return ("past", None)
         if not self.view().contains(pos):
             return None
         L = self.app.line_h
@@ -5781,11 +6041,11 @@ class ShoppingNote(NotePaper, QWidget):
             if self.box_rect(k).adjusted(-5, -5, 5, 5).contains(pos):
                 return ("box", t)
             if top <= pos.y() < top + len(lines) * L:
-                if self.vis_right() - 30 <= pos.x() < self.vis_right():
+                if self.vis_right() - 44 <= pos.x() < self.vis_right() - 16:
                     return ("del", t)
                 if self.tx - 4 <= pos.x() < self.vis_right():
                     return ("text", t)
-        if self.got and self.archive_rect().contains(pos):
+        if self.rows and self.archive_rect().contains(pos):
             return ("archive", None)
         if self.got and self.clear_rect().contains(pos):
             return ("clear", None)
@@ -5867,15 +6127,17 @@ class ShoppingNote(NotePaper, QWidget):
                     p.drawLine(QPointF(self.tx - 3, by - asc * .3 + 1), QPointF(self.tx + lw + 4, by - asc * .34 - 1))
             if self.hover and self.hover[1] is t and not dragging:
                 p.setPen(T.red if self.hover[0] == "del" else T.faint)
-                p.drawText(QPointF(right - 22, self.baseline(k)), "×")
+                p.drawText(QPointF(right - 36, self.baseline(k)), "×")
         p.setFont(f.hand)
         p.setPen(T.pencil)
         p.drawText(QPointF(self.M + 19, self.baseline(self.new_k)), "+")
-        if self.got:
-            p.setFont(f.hand_small)
-            for kind, rect, label, k in (("archive", self.archive_rect(), "archive ticked", 1), ("clear", self.clear_rect(), "clear ticked", 2)):
+        p.setFont(f.hand_small)
+        for kind, on, rect, label in (("archive", self.rows, self.archive_rect(), "archive this list"),
+                                      ("clear", self.got, self.clear_rect(), "clear ticked"),
+                                      ("past", self.app.store.shop_lists, self.past_rect(), "past lists ›")):
+            if on:
                 p.setPen(shade(T.red, .75) if self.hover and self.hover[0] == kind else qc(T.red, 200))
-                p.drawText(QPointF(rect.left() + 2, self.baseline(self.new_k + k)), label)
+                p.drawText(QPointF(rect.left() + 2, rect.top() + self.app.line_h * .7), label)
         index = self.drop[1] if dragging and self.drop and self.drop[0] == "shop" else self.ext[1] if self.ext else None
         if index is not None:                              # where it'll go: a red line between items
             moving = self.drag["t"] if dragging else self.ext[0]
@@ -5891,7 +6153,7 @@ class ShoppingNote(NotePaper, QWidget):
                 if more:
                     p.setPen(T.pencil)
                     p.setFont(f.hand_small)
-                    p.drawText(QPointF(right - 26, edge + (14 if edge == v.top() else -4)), "⋯")
+                    p.drawText(QPointF(right - 40, edge + (14 if edge == v.top() else -4)), "⋯")
         if dragging and self.drag_pos is not None and self.drop and self.drop[0] == "shop":
             self.paint_ghost(p, self.drag_pos, self.drag["t"])
 
@@ -5946,11 +6208,13 @@ class ShoppingNote(NotePaper, QWidget):
         if kind == "tuck":
             self.tuck_away()
         elif kind == "box":
-            self.book.toggle_todo(t)
+            self.book.tick(t, [r[0] for r in self.rows])
         elif kind == "del":
             self.book.delete_todo(t)
         elif kind == "archive":
             self.book.archive_shopping()
+        elif kind == "past":
+            self.book.show_shop_archive(True)
         elif kind == "clear":
             self.book.clear_shopping()
         elif kind == "text":
@@ -5984,7 +6248,7 @@ class ShoppingNote(NotePaper, QWidget):
         if hover != self.hover:
             self.hover = hover
             self.update()
-        self.setCursor(Qt.CursorShape.PointingHandCursor if hit and hit[0] in ("box", "del", "clear", "archive", "tuck")
+        self.setCursor(Qt.CursorShape.PointingHandCursor if hit and hit[0] in ("box", "del", "clear", "archive", "tuck", "past")
                        else Qt.CursorShape.IBeamCursor if hit else Qt.CursorShape.ArrowCursor)
 
     def mouseReleaseEvent(self, e):
@@ -6554,7 +6818,7 @@ class Sounds(QObject):
             self.last = now
         free = [fx for fx in pool if not fx.isPlaying()] or pool
         fx = random.choice(free)
-        loud = {"page": .55, "pop": .7, "slip": .55}.get(kind) or random.uniform(.6, .8)
+        loud = {"page": .55, "pop": .7, "slip": .36}.get(kind) or random.uniform(.6, .8)
         st = self.app.settings
         if kind in ("page", "slip"):
             vol = volume_of(st, "page_volume")
