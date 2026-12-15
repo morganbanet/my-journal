@@ -1151,6 +1151,11 @@ class Store:
         out = dict(self.payload(), settings={k: v for k, v in self.settings.items() if k not in LOCAL_KEYS})
         return hashlib.sha256(json.dumps(out, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
+    def has_words(self):
+        """Anything written in this copy: pages, to-dos, sticky notes or saved logins."""
+        return bool(any((v or "").strip() for v in self.journal.values()) or self.todos
+                    or any((n.get("text") or "").strip() for n in self.notes) or self.vault)
+
     def snapshot(self):
         return json.loads(json.dumps(self.payload()))
 
@@ -1236,7 +1241,7 @@ class Store:
             self.unreadable = True                      # a new password, or a damaged file: leave it be
             return False
         self.unreadable = False
-        if self.dirty:
+        if self.dirty and self.has_words():         # an empty book (nothing written yet here) isn't worth keeping aside
             self.conflict = self.snapshot()
         self.use_shared(data)
         self.base_rev, self.dirty = head.get("rev"), False
@@ -1808,6 +1813,75 @@ class JournalContent(Content):
     def focus(self):
         self.edit.setFocus()
         self.edit.moveCursor(QTextCursor.MoveOperation.End)
+
+
+class WaitingContent(Content):
+    """In place of every page but Settings while the journal in your folder won't open with what this PC
+    remembers (its password was changed elsewhere): no empty book that looks like everything's gone."""
+
+    def setup(self):
+        self.left = self.page.side == "left"
+
+    def link_rect(self):
+        pg = self.page
+        fm = QFontMetricsF(self.f.hand)
+        y = pg.baseline(self.link_k) - self.scroll
+        return QRectF(pg.x0, y - fm.ascent() - 2, fm.horizontalAdvance("type the password") + 4, fm.height() + 4)
+
+    def items(self):
+        if not self.left:
+            return []
+        out = [(self.link_rect(), ("open", None), self.app.reopen_folder_journal)]
+        fm = QFontMetricsF(self.f.hand_small)
+        y = self.page.baseline(self.link_k + 2) - self.scroll
+        out.append((QRectF(self.page.x0, y - fm.ascent(), fm.horizontalAdvance("settings") + 2, fm.height()),
+                    ("settings", None), lambda: self.book.goto_mode("settings")))
+        return out
+
+    def paint(self, p):
+        pg, T, f, app = self.page, self.T, self.f, self.app
+        place = app.store.place
+        if not self.left:                                   # a padlock, and the reassurance
+            pg.paint_header(p, "", "nothing's been changed")
+            cx, cy = (pg.x0 + pg.x1) / 2, pg.h * .45
+            p.setPen(QPen(T.pencil, 3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(cx - 26, cy - 62, 52, 60), 0, 180 * 16)
+            p.drawLine(QPointF(cx - 26, cy - 32), QPointF(cx - 26, cy - 14))
+            p.drawLine(QPointF(cx + 26, cy - 32), QPointF(cx + 26, cy - 14))
+            p.setPen(QPen(T.pencil, 2))
+            p.setBrush(qc(T.leather_light, 210))
+            p.drawRoundedRect(QRectF(cx - 42, cy - 16, 84, 66), 8, 8)
+            p.setBrush(qc(T.edge, 200))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy + 10), 6, 6)
+            p.drawRect(QRectF(cx - 2.5, cy + 12, 5, 16))
+            return
+        pg.paint_header(p, "Waiting", "for your password", self.scroll)
+        pg.draw_rules(p, self.scroll)
+        folder = place.folder if place else ""
+        text = (f"Your journal is kept in {folder}, and it opens with a different password from the one this PC "
+                "remembers. It was probably changed on another PC, or in another copy of My Journal. "
+                "Your journal isn't shown until you type it, so nothing here is mixed up with it.")
+        fm = QFontMetricsF(f.hand_small)
+        p.setFont(f.hand_small)
+        p.setPen(T.pencil)
+        k = 0
+        for ln in wrap_text(fm, text.replace("\\", "\\ ").replace("/", "/ "), pg.x1 - pg.x0):
+            p.drawText(QPointF(pg.x0, pg.baseline(k) - self.scroll), ln.replace("\\ ", "\\").replace("/ ", "/"))
+            k += 1
+        self.link_k = k + 1
+        p.setFont(f.hand)
+        p.setPen(shade(T.red, .75) if self.hover == ("open", None) else T.red)
+        p.drawText(QPointF(pg.x0, pg.baseline(self.link_k) - self.scroll), "type the password")
+        p.setFont(f.hand_small)
+        x = pg.x0
+        for part, key in (("settings", ("settings", None)), (" has the other choices, like keeping this PC's copy instead.", None)):
+            p.setPen((shade(T.red, .75) if self.hover == key else T.red) if key else T.pencil)
+            p.drawText(QPointF(x, pg.baseline(self.link_k + 2) - self.scroll), part)
+            x += fm.horizontalAdvance(part)
+
+    link_k = 5
 
 
 class FlyleafContent(Content):
@@ -4106,6 +4180,8 @@ class BookWindow(QWidget):
     # -- pages
     def content_for(self, page):
         mode = self.mode
+        if mode != "settings" and self.app.waiting_for_password():
+            return WaitingContent(page)
         if mode == "journal":
             no = self.page_on(page.side)
             if no <= 0:
@@ -5444,6 +5520,7 @@ class App:
         was_offline = st.offline
         changed = st.pull()
         self.after_sync(was_offline, changed)
+        self.book.render_spread()
         self.save_now()
 
     def set_ask_password(self, on):
@@ -5514,10 +5591,17 @@ class App:
             changed = st.pull()
         self.after_sync(was_offline, changed)
 
+    def waiting_for_password(self):
+        """The journal in your folder won't open with what this PC remembers: the book waits for its password."""
+        st = getattr(self, "store", None)
+        return bool(st and st.place and st.unreadable)
+
     def after_sync(self, was_offline, changed):
         st = self.store
-        if changed or st.conflict is not None:
+        waiting = self.waiting_for_password()
+        if changed or st.conflict is not None or waiting != getattr(self, "was_waiting", False):
             self.refresh_all()
+        self.was_waiting = waiting
         if st.conflict is not None:
             self.keep_conflict()
             was_offline = st.offline            # that message says enough
@@ -5717,7 +5801,8 @@ class App:
         st.base_rev, st.dirty, st.offline, st.unreadable, st.stamp = None, False, False, False, None
         self.place_timer.stop()
         self.save_now()
-        self.refresh_about()
+        self.was_waiting = False
+        self.book.render_spread()
 
     # -- backups
     def export_backup(self):

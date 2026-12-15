@@ -183,7 +183,7 @@ Your journal has one password, used for everything that asks for one: **Ask for 
 **To change it,** choose **change your journal's password** in Settings (it shows once your journal has a password). Type the current one and the new one twice. Everything that uses it switches to the new one: the journal on this PC, the copy in your folder, and Passwords.
 
 - If your journal is in a folder, the drive has to be plugged in to change it.
-- **On your other PCs**, the next time they look at the folder, they show the status *it opens with a new password now* and a link, **type the new password**. Until you do, anything written there is kept on that PC. A PC set to ask for the password at start-up takes the new password there.
+- **On your other PCs**, the next time they look at the folder, the book closes up to a **Waiting for your password** page (with a padlock) in place of the journal, to-dos, sticky notes and passwords, so it never looks empty and nothing gets written into a copy that's out of date. Click **type the password** there (or in Settings, which still opens) and everything comes back. Settings also has **keep it on this PC only**, to use that PC's own copy instead. A PC set to ask for the password at start-up takes the new password there. The same happens if you install My Journal on a PC that ran an older copy with a different password.
 
 ### Asking for a password
 
