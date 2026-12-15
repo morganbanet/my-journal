@@ -1,6 +1,6 @@
 # My Journal
 
-A desktop journal for Windows that looks like a leather-bound book lying open on your screen.
+A desktop journal for Windows and Linux that looks like a leather-bound book lying open on your screen.
 The window *is* the book: there's no frame or box around it. You see only worn leather, hand-torn
 parchment pages poking out unevenly at the edges and a frayed ribbon bookmark, all drawn with smooth,
 anti-aliased edges and text. Pages turn with a smooth 60fps animation.
@@ -43,9 +43,16 @@ Then double-click `journal.pyw`, or from a terminal:
 python journal.pyw
 ```
 
+On Linux, it also needs `cryptography` (for the encryption) and, to keep its key in your desktop's keyring, `secretstorage`:
+
+```
+python3 -m pip install PySide6 cryptography secretstorage
+python3 journal.pyw
+```
+
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.1.1.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.0.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -66,6 +73,31 @@ This needs PyInstaller (`python -m pip install pyinstaller`) and Inno Setup 6 (`
 ### Moving your own journal into the installed app
 
 The script version keeps its journal in `data\journal.dat`, and the installed app uses `%APPDATA%\My Journal\journal.dat`. To carry your pages over, in the script version choose **Settings → export a backup**, then in the installed app choose **import a backup**. After switching, run only the installed app, because each copy points Start with Windows at itself.
+
+## Linux
+
+The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu, Debian, Linux Mint, Pop!_OS and others based on them. Install it by double-clicking it, or from a terminal:
+
+```
+sudo apt install ./my-journal_1.2.0_amd64.deb
+```
+
+- My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
+- Your journal is kept in `~/.local/share/my-journal/journal.dat`. It's encrypted with a key of its own, kept in your desktop's keyring (GNOME Keyring or KWallet). Without a keyring, the key goes in `~/.local/share/my-journal-keys/`, readable only by your account.
+- **Start when you log in** (in Settings) adds `~/.config/autostart/my-journal.desktop`.
+- Your journal's password and a folder you choose work just as on Windows, and the files are the same: a journal kept in a synced folder opens on both Windows and Linux.
+- The **browser autofill** works with Chrome, Chromium, Brave, Edge and Vivaldi installed the usual way (not as a Snap or Flatpak, which can't start helper programs). My Journal tells each browser where its helper is when it starts.
+- Windows' handwriting fonts can't be shared, so on Linux the book is written in free lookalikes that come with it: Patrick Hand, Dancing Script and Gelasio (see `fonts/`).
+- The system tray needs a desktop that has one: KDE, Cinnamon, Xfce and MATE do; on GNOME, add the *AppIndicator* extension. Without a tray, closing the book quits the app once no sticky notes are out.
+- On Wayland desktops it runs through XWayland, so the book and your sticky notes stay where you put them.
+
+To build the `.deb` yourself, on Linux with `python3 -m pip install PySide6 pyinstaller cryptography secretstorage`:
+
+```
+bash installer/build-linux.sh
+```
+
+It makes `installer/Output/my-journal_<version>_amd64.deb`.
 
 ## Using the book
 
@@ -180,7 +212,7 @@ To keep the data somewhere else, set the `JOURNAL_DATA` environment variable to 
 
 ### Encryption
 
-The journal file is encrypted with Windows' built-in Data Protection (DPAPI). Only your Windows account on this PC can open it, and you never have to type a password. Nothing extra needs installing.
+The journal file is encrypted with Windows' built-in Data Protection (DPAPI). Only your Windows account on this PC can open it, and you never have to type a password. Nothing extra needs installing. (On Linux, it's encrypted with AES-256-GCM using a key kept in your desktop's keyring: see **Linux** above.)
 
 If you used an older version, your old unencrypted `data/journal.json` is encrypted into `journal.dat` the first time the new version saves, and the old file is overwritten and removed.
 

@@ -1,5 +1,6 @@
 """Draws the app icon (.ico) and the setup wizard's pictures in the Classic theme's colours.
 usage: python make_art.py OUT_DIR"""
+import importlib.machinery
 import importlib.util
 import os
 import struct
@@ -10,7 +11,8 @@ from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import QApplication
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("journal", os.path.join(HERE, "..", "journal.pyw"))
+spec = importlib.util.spec_from_loader(          # (named loader: Linux's Python doesn't know .pyw)
+    "journal", importlib.machinery.SourceFileLoader("journal", os.path.join(HERE, "..", "journal.pyw")))
 J = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(J)
 C = J.THEMES["classic"]
@@ -102,6 +104,11 @@ def corner_icon(size, k):
 
 if __name__ == "__main__":
     out = sys.argv[1]
+    if "--png" in sys.argv:                       # Linux: the icon as PNGs, one per size the menus use
+        app = QApplication(sys.argv)
+        for size in (16, 24, 32, 48, 64, 128, 256, 512):
+            J.make_icon(size, image=True).save(os.path.join(out, f"icon-{size}.png"))
+        sys.exit(0)
     os.makedirs(out, exist_ok=True)
     app = QApplication(sys.argv)
     write_ico(os.path.join(out, "icon.ico"))

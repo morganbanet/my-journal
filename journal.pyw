@@ -4,7 +4,7 @@ The window *is* the book: no frame, no box, just the cover and pages with smooth
 anti-aliased edges. Write straight onto the ruled pages, turn pages by clicking the
 curled corners, and use the tabs for the to-do list, sticky notes and settings.
 
-Needs PySide6:   python -m pip install PySide6
+Needs PySide6:   python -m pip install PySide6   (on Linux, also: python -m pip install cryptography secretstorage)
 Run it by double-clicking this file, or from a terminal:  python journal.pyw
 Everything is saved automatically to data/journal.json next to this file.
 """
@@ -27,7 +27,7 @@ import base64
 import ctypes
 
 from PySide6.QtCore import QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, Signal, QElapsedTimer, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QAbstractAnimation, QEasingCurve, QLocale, QTime
-from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
+from PySide6.QtGui import (QDesktopServices, QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
                            QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QMouseEvent)
@@ -42,11 +42,16 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+IS_WIN = sys.platform == "win32"
+IS_LINUX = sys.platform.startswith("linux")
+OS_ACCOUNT = "your Windows account" if IS_WIN else "your account on this computer"
 FROZEN = getattr(sys, "frozen", False)                # running from the installed app, not the script
 RES_DIR = getattr(sys, "_MEIPASS", APP_DIR)           # where the sounds are packed
-if FROZEN:      # installed: keep the journal in your own user folder, not next to the program
+if FROZEN and not IS_WIN:   # installed on Linux: ~/.local/share/my-journal
+    _home = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "my-journal")
+elif FROZEN:    # installed: keep the journal in your own user folder, not next to the program
     _appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
     _home = os.path.join(_appdata, "My Journal")
     _old_home = os.path.join(_appdata, "Deer Journal")    # where the short-lived "Deer Journal" builds kept it
@@ -58,6 +63,33 @@ if FROZEN:      # installed: keep the journal in your own user folder, not next 
 else:           # run as a script: keep it in data/ next to journal.pyw
     _home = os.path.join(APP_DIR, "data")
 DATA_PATH = os.environ.get("JOURNAL_DATA") or os.path.join(_home, "journal.dat")
+
+
+def local_name(name):
+    """A name for a local pipe (Windows) or socket (Linux: in your private runtime folder, not the shared /tmp)."""
+    if IS_WIN or os.path.isabs(name):
+        return name
+    run = os.environ.get("XDG_RUNTIME_DIR")
+    if not (run and os.path.isdir(run)):
+        run = os.path.join(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation) or "/tmp",
+                           f"my-journal-{os.getuid()}")
+        os.makedirs(run, mode=0o700, exist_ok=True)
+    return os.path.join(run, name)
+
+
+def pc_name():
+    """This computer's name, for "changed on …" notes."""
+    if os.environ.get("COMPUTERNAME"):
+        return os.environ["COMPUTERNAME"]
+    import socket
+    return socket.gethostname().split(".")[0]
+
+
+def open_folder(folder):
+    if IS_WIN:
+        os.startfile(folder)
+    else:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 # before it was encrypted, the journal was kept as plain JSON here; it's locked up and removed on first save
 LEGACY_PATH = None if (os.environ.get("JOURNAL_DATA") or FROZEN) else os.path.join(APP_DIR, "data", "journal.json")
 
@@ -114,18 +146,21 @@ class Autofill:
     REG_KEYS = [r"Software\Google\Chrome\NativeMessagingHosts",
                 r"Software\Chromium\NativeMessagingHosts",
                 r"Software\Microsoft\Edge\NativeMessagingHosts"]
-    available = sys.platform == "win32"
+    # on Linux, each browser looks in a folder of its own (for the ones that are installed)
+    LINUX_DIRS = ["google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser",
+                  "microsoft-edge", "vivaldi"]
+    available = IS_WIN or IS_LINUX
     managed = available and not os.environ.get("JOURNAL_DATA")   # a test copy leaves the browsers alone
 
     @staticmethod
     def pipe_name():
         if os.environ.get("MYJOURNAL_AUTOFILL_PIPE"):
-            return os.environ["MYJOURNAL_AUTOFILL_PIPE"]
+            return local_name(os.environ["MYJOURNAL_AUTOFILL_PIPE"])
         import getpass
         name = "MyJournalAutofill-" + getpass.getuser()
         if os.environ.get("JOURNAL_DATA"):
             name += "-" + hashlib.sha256(os.path.abspath(os.environ["JOURNAL_DATA"]).encode("utf-8")).hexdigest()[:10]
-        return name
+        return local_name(name)
 
     @staticmethod
     def extension_dir():
@@ -137,7 +172,13 @@ class Autofill:
     def helper_command(cls, folder):
         """The program the browser starts: the installed helper, or a little .bat running the script."""
         if FROZEN:
-            return os.path.join(os.path.dirname(sys.executable), "my-journal-autofill.exe")
+            return os.path.join(os.path.dirname(sys.executable), "my-journal-autofill" + (".exe" if IS_WIN else ""))
+        if not IS_WIN:                                  # a little shell script running the helper with this Python
+            sh = os.path.join(folder, "my-journal-autofill.sh")
+            write_file(sh, f'#!/bin/sh\nexec "{sys.executable}" -u "{os.path.join(APP_DIR, "autofill_host.py")}" "$@"\n'
+                       .encode("utf-8"))
+            os.chmod(sh, 0o755)
+            return sh
         exe = os.path.join(os.path.dirname(sys.executable), "python.exe")   # a console one: it talks over stdio
         if not os.path.exists(exe):
             exe = sys.executable
@@ -153,9 +194,18 @@ class Autofill:
         try:
             os.makedirs(folder, exist_ok=True)
             manifest = os.path.join(folder, cls.HOST + ".json")
-            write_file(manifest, json.dumps({
+            body = json.dumps({
                 "name": cls.HOST, "description": "My Journal autofill", "path": cls.helper_command(folder),
-                "type": "stdio", "allowed_origins": [f"chrome-extension://{cls.EXTENSION_ID}/"]}, indent=1).encode("utf-8"))
+                "type": "stdio", "allowed_origins": [f"chrome-extension://{cls.EXTENSION_ID}/"]}, indent=1).encode("utf-8")
+            write_file(manifest, body)
+            if not IS_WIN:
+                config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+                for browser in cls.LINUX_DIRS:
+                    if os.path.isdir(os.path.join(config, browser)):       # only the browsers you have
+                        hosts = os.path.join(config, browser, "NativeMessagingHosts")
+                        os.makedirs(hosts, exist_ok=True)
+                        write_file(os.path.join(hosts, cls.HOST + ".json"), body)
+                return True
             import winreg
             for key in cls.REG_KEYS:
                 with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + "\\" + cls.HOST) as k:
@@ -261,11 +311,12 @@ class Autofill:
 
 
 class Autostart:
-    """Starting with Windows, through the per-user Run key in the registry (no admin rights needed)."""
+    """Starting with Windows, through the per-user Run key in the registry (no admin rights needed);
+    on Linux, an entry in ~/.config/autostart."""
     KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
     NAME = "MyJournal"
     OLD_NAMES = ("DeerJournal",)        # what the short-lived "Deer Journal" builds called the entry
-    available = sys.platform == "win32"
+    available = IS_WIN or IS_LINUX
     # a copy pointed at other data (JOURNAL_DATA) leaves the real sign-in entry alone
     managed = available and not os.environ.get("JOURNAL_DATA")
 
@@ -278,10 +329,30 @@ class Autostart:
         return f'"{pyw if os.path.exists(pyw) else exe}" "{os.path.abspath(__file__)}" --startup'
 
     @classmethod
+    def desktop_file(cls):
+        return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                            "autostart", "my-journal.desktop")
+
+    @classmethod
     def apply(cls, on):
         """Add, refresh or remove the entry. Returns False if Windows wouldn't let us."""
         if not cls.managed:
             return True
+        if not IS_WIN:
+            path = cls.desktop_file()
+            try:
+                if on:
+                    exe = sys.executable if FROZEN else f'"{sys.executable}" "{os.path.abspath(__file__)}"'
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    write_file(path, ("[Desktop Entry]\nType=Application\nName=My Journal\n"
+                                      "Comment=Wait quietly in the tray when you log in\n"
+                                      f"Exec={exe} --startup\nIcon=my-journal\nTerminal=false\n"
+                                      "X-GNOME-Autostart-enabled=true\n").encode("utf-8"))
+                elif os.path.exists(path):
+                    os.remove(path)
+                return True
+            except OSError:
+                return False
         import winreg
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, cls.KEY, 0, winreg.KEY_SET_VALUE) as k:
@@ -779,13 +850,15 @@ class Vault:
     """Encryption, using what's built into Windows (no extra installs).
 
     * The journal on disk is locked with Windows' Data Protection (DPAPI): only your Windows
-      account on this PC can open it, and you never have to type a password.
+      account on this PC can open it, and you never have to type a password. On Linux, with a key of its
+      own kept in your desktop's keyring (or, without one, in a file only your account can read).
     * Backups are locked with a password you choose (scrypt to turn it into a key, then AES-256-GCM),
       so you can restore them on any PC, and nobody can read or quietly change them without it."""
     LOCKED = b"MYJOURNAL-LOCKED\n"
     BACKUP = b"MYJOURNAL-BACKUP\n"
     ENTROPY = b"My Journal \xe2\x80\x94 private pages"    # never change: journals already saved need it
-    available = sys.platform == "win32"
+    KEYED = b"K1\n"                                        # (after LOCKED) locked with the Linux key, not DPAPI
+    available = IS_WIN or IS_LINUX
 
     # -- this PC, this Windows account
     class _Blob(ctypes.Structure):
@@ -817,11 +890,85 @@ class Vault:
     def lock(cls, data):
         if not cls.available:
             return data
+        if not IS_WIN:
+            nonce = secrets.token_bytes(12)
+            body, tag = cls.aes_gcm(cls.local_key(), nonce, zlib.compress(data), cls.LOCKED + cls.KEYED)
+            return cls.LOCKED + cls.KEYED + nonce + body + tag
         return cls.LOCKED + cls._dpapi(zlib.compress(data), True)
 
     @classmethod
     def unlock(cls, raw):
-        return zlib.decompress(cls._dpapi(raw[len(cls.LOCKED):], False))
+        rest = raw[len(cls.LOCKED):]
+        if rest.startswith(cls.KEYED):
+            if IS_WIN:
+                raise OSError("locked on Linux")
+            rest = rest[len(cls.KEYED):]
+            try:
+                return zlib.decompress(cls.aes_gcm(cls.local_key(create=False), rest[:12], rest[12:-16],
+                                                   cls.LOCKED + cls.KEYED, rest[-16:]))
+            except BadPassword:
+                raise OSError("locked with a different key") from None
+        if not IS_WIN:
+            raise OSError("locked on Windows")
+        return zlib.decompress(cls._dpapi(rest, False))
+
+    # -- Linux: this computer's key, in the keyring if there is one
+    _key = None
+    KEYRING = {"application": "my-journal", "purpose": "journal-key"}
+
+    @classmethod
+    def key_file(cls):
+        if os.environ.get("JOURNAL_DATA"):              # a test copy keeps its own key, beside its data
+            return os.path.abspath(os.environ["JOURNAL_DATA"]) + ".key"
+        base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+        return os.path.join(base, "my-journal-keys", "journal.key")
+
+    @classmethod
+    def _keyring(cls, create_with=None):
+        """The key from the desktop's keyring (GNOME Keyring, KWallet), or None if there's no keyring."""
+        if os.environ.get("JOURNAL_DATA") or os.environ.get("MYJOURNAL_NO_KEYRING"):
+            return None
+        try:
+            import secretstorage
+            conn = secretstorage.dbus_init()
+            coll = secretstorage.get_default_collection(conn)
+            if coll.is_locked():
+                coll.unlock()
+            if coll.is_locked():
+                return None
+            for item in coll.search_items(cls.KEYRING):
+                return base64.b64decode(item.get_secret())
+            if create_with is not None:
+                coll.create_item("My Journal", cls.KEYRING, base64.b64encode(create_with), replace=True)
+                return create_with
+        except Exception:
+            return None
+        return None
+
+    @classmethod
+    def local_key(cls, create=True):
+        if cls._key:
+            return cls._key
+        path = cls.key_file()
+        key = None
+        if os.path.exists(path):                         # one made before there was a keyring
+            with open(path, "rb") as f:
+                key = base64.b64decode(f.read().strip())
+        if key is None:
+            key = cls._keyring()
+        if key is None:
+            if not create:
+                raise OSError("no key for this journal on this computer")
+            fresh = secrets.token_bytes(32)
+            key = cls._keyring(create_with=fresh)
+            if key is None:                               # no keyring: a file only you can read
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(base64.b64encode(fresh) + b"\n")
+                key = fresh
+        cls._key = key
+        return key
 
     # -- password-locked backups: AES-256-GCM through Windows' own crypto library (CNG)
     class _AuthInfo(ctypes.Structure):
@@ -835,6 +982,19 @@ class Vault:
     @classmethod
     def aes_gcm(cls, key, nonce, data, aad, tag=None):
         """Encrypt (tag=None) -> (ciphertext, tag), or decrypt and check -> plaintext."""
+        if not IS_WIN:                                   # the same AES-256-GCM, from the cryptography package
+            try:
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                from cryptography.exceptions import InvalidTag
+            except ImportError:
+                raise OSError("Locking needs the cryptography package: python3 -m pip install cryptography") from None
+            if tag is None:
+                out = AESGCM(key).encrypt(nonce, data, aad)
+                return out[:-16], out[-16:]
+            try:
+                return AESGCM(key).decrypt(nonce, data + tag, aad)
+            except InvalidTag:
+                raise BadPassword() from None
         bc = ctypes.windll.bcrypt
         for name in ("BCryptOpenAlgorithmProvider", "BCryptSetProperty", "BCryptGenerateSymmetricKey",
                      "BCryptEncrypt", "BCryptDecrypt", "BCryptDestroyKey", "BCryptCloseAlgorithmProvider"):
@@ -1316,7 +1476,7 @@ class Store:
                 raise Conflict()
         rev = uuid.uuid4().hex
         write_file(path, Vault.seal(self.payload(), self.place.key, self.place.salt,
-                                    rev=rev, by=os.environ.get("COMPUTERNAME", "")))
+                                    rev=rev, by=pc_name()))
         st = os.stat(path)
         self.stamp, self.base_rev, self.dirty, self.offline = (st.st_mtime_ns, st.st_size), rev, False, False
         self.synced = self.fingerprint()
@@ -1324,19 +1484,44 @@ class Store:
 
 # ---------------------------------------------------------------- fonts
 class Fonts:
+    # Windows' handwriting fonts can't be shared, so elsewhere free lookalikes come with the app (fonts/),
+    # each sized to take up the same room on the page as the one it stands in for
+    OPEN = {"hand": ("Patrick Hand", 1.12), "script": ("Dancing Script", 1.38), "cafe": ("Patrick Hand", 1.32),
+            "serif": ("Gelasio", 1.0)}
+
     def __init__(self):
         families = set(QFontDatabase.families())
+        self.open = not IS_WIN or bool(os.environ.get("MYJOURNAL_OPEN_FONTS"))   # Windows: its own fonts, as ever
+        if self.open:
+            folder = os.path.join(RES_DIR, "fonts")
+            for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+                if name.lower().endswith((".ttf", ".otf")):
+                    QFontDatabase.addApplicationFont(os.path.join(folder, name))
+            families = set(QFontDatabase.families())
 
         def pick(*names):
             return next((n for n in names if n in families), "")
 
-        hand = pick("Ink Free", "Segoe Print", "Comic Sans MS") or "sans-serif"
-        script = pick("Segoe Script", "Lucida Handwriting") or hand
-        serif = pick("Georgia", "Cambria", "Times New Roman") or "serif"
+        k = {}
+
+        def lookalike(role, *windows_names, fallback):
+            if not self.open:
+                return pick(*windows_names) or fallback
+            fam, scale = self.OPEN[role]
+            if fam in families:
+                k[fam + role] = scale
+                return fam
+            return pick(*windows_names) or fallback
+
+        hand = lookalike("hand", "Ink Free", "Segoe Print", "Comic Sans MS", fallback="sans-serif")
+        script = lookalike("script", "Segoe Script", "Lucida Handwriting", fallback=hand)
+        serif = lookalike("serif", "Georgia", "Cambria", "Times New Roman", fallback="serif")
+        cafe = lookalike("cafe", "Segoe Print", "Ink Free", fallback=hand)
         ui = pick("Segoe UI") or "sans-serif"
 
-        def F(family, size, bold=False, italic=False):
+        def F(family, size, bold=False, italic=False, role=None):
             f = QFont(family)
+            size *= k.get(family + (role or ""), 1.0)
             f.setPointSizeF(size)
             f.setBold(bold)
             f.setItalic(italic)
@@ -1344,20 +1529,19 @@ class Fonts:
             f.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
             return f
 
-        self.hand = F(hand, 15)
-        self.hand_small = F(hand, 12)
-        self.mini = F(hand, 10.5)
-        self.note = F(hand, 14)
-        self.note_cafe = F(pick("Segoe Print", "Ink Free") or hand, 11.5)
-        self.script = F(script, 24)
-        self.title = F(script, 34)
-        self.stamp = F(script, 11, bold=True)
-        cafe = pick("Segoe Print", "Ink Free") or hand
-        self.cafe_head = F(cafe, 19, bold=True)
-        self.cafe_title = F(cafe, 28, bold=True)
-        self.serif_it = F(serif, 11, italic=True)
-        self.num = F(serif, 9, italic=True)
-        self.tab = F(serif, 10.5, bold=True)
+        self.hand = F(hand, 15, role="hand")
+        self.hand_small = F(hand, 12, role="hand")
+        self.mini = F(hand, 10.5, role="hand")
+        self.note = F(hand, 14, role="hand")
+        self.note_cafe = F(cafe, 11.5, role="cafe")
+        self.script = F(script, 24, role="script")
+        self.title = F(script, 34, role="script")
+        self.stamp = F(script, 11, bold=True, role="script")
+        self.cafe_head = F(cafe, 19, bold=True, role="cafe")
+        self.cafe_title = F(cafe, 28, bold=True, role="cafe")
+        self.serif_it = F(serif, 11, italic=True, role="serif")
+        self.num = F(serif, 9, italic=True, role="serif")
+        self.tab = F(serif, 10.5, bold=True, role="serif")
         self.emoji = F(pick("Segoe UI Emoji") or ui, 10.5)
         self.ui = F(ui, 9)
 
@@ -3555,8 +3739,9 @@ class PasswordDetailContent(Content):
         for key, _, hint in self.FIELDS:
             font = None
             if key == "password":                    # every character plain: l, 1 and I look different
-                font = QFont("Consolas" if "Consolas" in QFontDatabase.families() else "Courier New")
-                font.setPointSizeF(self.f.hand.pointSizeF() * .82)
+                font = QFont("Consolas") if "Consolas" in QFontDatabase.families() else \
+                    QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+                font.setPointSizeF(15 * .82)
             ed = PaperLineEdit(pg, app, self.login.get(key, ""), hint, font=font)
             if key == "password" and not self.book.vault_show:
                 ed.setEchoMode(QLineEdit.EchoMode.Password)
@@ -3618,8 +3803,8 @@ class PasswordDetailContent(Content):
         """What the page says when no login's chosen, wrapped to the page."""
         text = ("Choose a login on the left, or add one." if self.app.vault is not None else
                 "Each login keeps a site, a username, a password and notes. Copying a password puts it "
-                "on the clipboard for 30 seconds, then it's cleared, and it's kept out of Windows' "
-                "clipboard history.")
+                "on the clipboard for 30 seconds, then it's cleared, and it's kept out of "
+                + ("Windows' clipboard history." if IS_WIN else "clipboard history."))
         return wrap_text(QFontMetricsF(self.f.hand_small), text, self.page.x1 - self.page.x0)
 
     def links(self):
@@ -3701,7 +3886,8 @@ class SettingsContent(Content):
                ("typing_sounds", "Typing sounds", "a soft clack of keys as you write"),
                ("page_sound", "Page turn sound", "a papery swish when a page turns")]
     if Autostart.available:
-        TOGGLES.append(("autostart", "Start with Windows", "wait quietly in the tray when you sign in"))
+        TOGGLES.append(("autostart", "Start with Windows" if IS_WIN else "Start when you log in",
+                        "wait quietly in the tray when you sign in"))
 
     def setup(self):
         self.knob = {k: 1.0 if self.app.settings[k] else 0.0 for k, _, _ in self.TOGGLES}
@@ -3893,7 +4079,7 @@ class AboutContent(Content):
             out.append(("text", ln.replace("\\ ", "\\").replace("/ ", "/"), f.ui, T.pencil))
         if not place:
             status = "on this PC only, locked with your password" if store.pw_key else \
-                "on this PC only, locked to your Windows account"
+                f"on this PC only, locked to {OS_ACCOUNT}"
         elif store.unreadable:
             status = "it opens with a new password now: type it below"
         elif store.offline:
@@ -6435,7 +6621,7 @@ class ConfirmBox(NotePaper, QDialog):
         QTimer.singleShot(400, lambda: self.setWindowOpacity(1.0))   # never left invisible, whatever opened it
         self.raise_()
         self.activateWindow()
-        if sys.platform == "win32":                  # e.g. asked for from the browser: in front of it
+        if IS_WIN:                                   # e.g. asked for from the browser: in front of it
             try:
                 ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
             except Exception:
@@ -6978,7 +7164,7 @@ class App:
             where = self.store.recovered_from.replace("\\", "\\\u200b")   # let a long path wrap
             if self.store.recovery == "locked":
                 ConfirmBox.tell(self, self.book, "This journal is locked",
-                                "Your journal was encrypted on a different PC or Windows account, so it can't be "
+                                "Your journal was encrypted on a different computer or account, so it can't be "
                                 f"opened here. It's been kept safe at:\n{where}\n\nTo get your pages back here, "
                                 "import a backup from Settings.")
             else:
@@ -7290,7 +7476,7 @@ class App:
     def keep_conflict(self):
         st = self.store
         snap, st.conflict = st.conflict, None
-        pc = "".join(c if c.isalnum() else "-" for c in (os.environ.get("COMPUTERNAME") or "this-pc").lower())
+        pc = "".join(c if c.isalnum() else "-" for c in (pc_name() or "this-pc").lower())
         name = f"journal-changes-from-{pc}-{dt.datetime.now():%Y-%m-%d-%H%M%S}.myjournal"
         data = Vault.seal(snap, st.place.key, st.place.salt)
         where = None
@@ -7417,7 +7603,7 @@ class App:
         old = st.place.folder if st.place else None
         rev = uuid.uuid4().hex
         try:
-            write_file(target, Vault.seal(st.payload(), key, salt, rev=rev, by=os.environ.get("COMPUTERNAME", "")))
+            write_file(target, Vault.seal(st.payload(), key, salt, rev=rev, by=pc_name()))
             with open(target, "rb") as f:
                 Vault.open_with_key(f.read(), key)                 # read it back before relying on it
             st.place.set(folder, key, salt, remember=not st.pw_key)
@@ -7445,7 +7631,7 @@ class App:
         self.save_now()
         folder = st.place.folder
         if not ConfirmBox.ask(self, self.book, "Keep it on this PC only?",
-                              "Your journal will be kept only on this PC again, locked to your Windows account. "
+                              f"Your journal will be kept only on this PC again, locked to {OS_ACCOUNT}. "
                               f"The copy in {folder} stays there, so delete it yourself if you don't need it."
                               .replace("\\", "\\\u200b") +
                               (" This PC hasn't been able to reach that folder, so the book keeps what this PC has."
@@ -7776,6 +7962,7 @@ class App:
                          ("CanIncludeInClipboardHistory", b"\0\0\0\0"),            # history (Win+V) and
                          ("CanUploadToCloudClipboard", b"\0\0\0\0")):              # off other devices
             md.setData(f'application/x-qt-windows-mime;value="{fmt}"', QByteArray(val))
+        md.setData("x-kde-passwordManagerHint", QByteArray(b"secret"))     # Linux clipboard managers skip it
         QGuiApplication.clipboard().setMimeData(md)
         self.copied = text
         QTimer.singleShot(30000, lambda: self.clear_copied(text))
@@ -7980,6 +8167,8 @@ class App:
         Autofill.register(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)), "autofill"))
         server = QLocalServer()
         server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)   # only this Windows user
+        if not IS_WIN:
+            QLocalServer.removeServer(Autofill.pipe_name())     # (only one copy runs: any socket there is a leftover)
         if server.listen(Autofill.pipe_name()):
             server.newConnection.connect(self.autofill_connected)
             self.autofill_server = server
@@ -8023,7 +8212,7 @@ class App:
                 "brass_hi": hx(shade(T.brass, 1.6)), "brass": hx(shade(T.brass, 1.05)), "brass_lo": hx(shade(T.brass, .6)),
                 "brass_edge": hx(shade(T.brass, .5)), "clip_dark": hx(shade(T.brass, .7)), "clip_light": hx(shade(T.brass, 1.25)),
                 "tape": hx(mix(tape, QColor("#ffffff"), .35)), "tape_line": hx(shade(tape, .8)), "dots": seed % 2 == 0,
-                "head": "Segoe Print" if T.cafe else "Segoe Script", "head_bold": bool(T.cafe)}
+                "head": self.fonts.head(T).family(), "head_bold": bool(T.cafe)}
 
     def autofill_answer(self, sock, req):
         try:
@@ -8324,7 +8513,7 @@ class App:
                           "3. Choose Load unpacked, and pick the folder that opens.\n"
                           "After that, signing in to a site you've a login for, My Journal offers to fill it in.",
                           yes="Open the folder", no="Close"):
-            os.startfile(folder)
+            open_folder(folder)
 
     def quit(self):
         self.save_now()
@@ -8342,10 +8531,16 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MyJournal.App")
         except Exception:
             pass
+    if IS_LINUX and os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY") \
+            and not os.environ.get("QT_QPA_PLATFORM"):
+        import ctypes.util                           # (X11 through XWayland, if Qt's X11 part can load: it needs this)
+        if ctypes.util.find_library("xcb-cursor"):
+            os.environ["QT_QPA_PLATFORM"] = "xcb"    # Wayland won't let windows (or notes) be put where you left them
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     qapp = QApplication(sys.argv)
+    qapp.setDesktopFileName("my-journal")            # Linux: the menu entry's icon and name for the window
     qapp.setApplicationName("My Journal")
-    name = "MyJournal-" + uuid.uuid5(uuid.NAMESPACE_URL, os.path.abspath(DATA_PATH)).hex[:12]
+    name = local_name("MyJournal-" + uuid.uuid5(uuid.NAMESPACE_URL, os.path.abspath(DATA_PATH)).hex[:12])
     if QLocalSocket:                                 # already running (maybe in the tray)? bring it up
         sock = QLocalSocket()
         sock.connectToServer(name)

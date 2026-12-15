@@ -2,7 +2,8 @@
 
 The browser starts this program and talks to it over stdin/stdout (Chrome's "native messaging": each
 message is 4 bytes of length, then JSON). It passes each request on to the running My Journal app over a
-local pipe that only this Windows user can open, and passes the answer back. It keeps nothing itself.
+local pipe that only this Windows user can open (on Linux, a socket in the user's own runtime folder),
+and passes the answer back. It keeps nothing itself.
 """
 import ctypes
 import getpass
@@ -14,6 +15,7 @@ import sys
 import threading
 
 DATA = os.environ.get("JOURNAL_DATA")
+IS_WIN = sys.platform == "win32"
 
 
 def pipe_name():
@@ -25,7 +27,18 @@ def pipe_name():
     return name
 
 
-PIPE = r"\\.\pipe" + "\\" + pipe_name()
+def socket_path(name):
+    """Linux: where the app keeps its socket (the same place journal.pyw's local_name() puts it)."""
+    if os.path.isabs(name):
+        return name
+    run = os.environ.get("XDG_RUNTIME_DIR")
+    if not (run and os.path.isdir(run)):
+        import tempfile
+        run = os.path.join(tempfile.gettempdir(), f"my-journal-{os.getuid()}")
+    return os.path.join(run, name)
+
+
+PIPE = r"\\.\pipe" + "\\" + pipe_name() if IS_WIN else socket_path(pipe_name())
 out_lock = threading.Lock()
 
 
@@ -48,13 +61,26 @@ def let_app_come_forward(f):
         pass
 
 
+def connect():
+    if IS_WIN:
+        return open(PIPE, "r+b", buffering=0)
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(PIPE)
+    except OSError:
+        s.close()
+        raise
+    return s.makefile("rwb", buffering=0)
+
+
 def ask_app(req):
     try:
-        f = open(PIPE, "r+b", buffering=0)
+        f = connect()
     except OSError:
         return {"error": "no-app"}            # My Journal isn't running
     try:
-        if req.get("type") == "unlock":
+        if req.get("type") == "unlock" and IS_WIN:
             let_app_come_forward(f)
         f.write(json.dumps(req).encode("utf-8") + b"\n")
         buf = b""

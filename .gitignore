@@ -4,6 +4,7 @@ data/
 
 # build output
 installer/build/
+installer/build-linux/
 installer/Output/
 __pycache__/
 *.pyc
