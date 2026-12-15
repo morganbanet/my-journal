@@ -89,10 +89,10 @@ Type on the "add a task…" line and press Enter. Click a box to tick a task off
 - **Editing:** click a task's words to change them (Enter keeps the change, Esc leaves it as it was). Double-click a crossed-off task to change it.
 - **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**) and **Delete**.
 - **Deleting:** **Delete** in that menu, or the × at the end of a task's line when you point at it. It always asks first.
-- **Search:** type on the **search…** line at the top of the To-Do page. Both pages show only the tasks with every word you typed: the ones still to do, and the crossed-off ones opposite (or the archived ones, if the archive is open). Esc clears it.
-- **Archive:** crossed-off tasks are kept for good, with when you did them, until you archive or clear them. **archive crossed-off tasks**, under the Done list, puts them all away in the archive, and right-click → **Archive** puts away just one. **the archive (12) ›** opens it, on the Done page, where right-click → **Back to Done** brings one back and **‹ back to Done** goes back. Ticking an archived task's box again puts it back on your to-do list.
+- **Find** (**Ctrl+F** on the To-Do pages, or **find** at the top of the To-Do page): the same kind of Find box as the journal's. Type words from a task, or when it was done (*yesterday*, *14 Dec*), and it lists every task that matches: still to do, crossed off and archived, each saying which and when it was added and done. Pick one and the book turns to it (opening the archive if it's in there) and highlights it for a moment.
+- **Archive:** crossed-off tasks are kept for good, with when you did them, until you archive or clear them. Right-click a crossed-off task → **Archive** puts it away, and **Archive all crossed-off tasks** puts them all away. **archive**, with its little box, under the Done title, opens the archive in place of the Done list (with how many are in it). There, right-click → **Back to Done** brings one back, and **‹ back to Done** goes back. Ticking an archived task's box again puts it back on your to-do list.
 - **Clearing:** **clear crossed-off tasks** deletes what's on the Done page (not the archive), and **empty the archive** deletes the archive. Both ask first.
-- **Scrolling:** a long list scrolls with the mouse wheel, and a scroll bar down the page's outer edge shows where you are. Drag it, or click it to jump.
+- **Scrolling:** a long list scrolls with the mouse wheel, and a scroll bar down the page's outer edge (a little stitched strip of the cover, in each theme's own colours) shows where you are. Drag it, or click it to jump.
 
 ### Sticky notes
 
