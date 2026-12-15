@@ -24,7 +24,12 @@ function dress() {
   const T = Object.assign({}, MJ.CLASSIC, theme || {});
   document.getElementById("theme").textContent = MJ.css(T) + `
     body { background: ${T.paper}; }
-    :root { --paper: ${T.paper}; --red: ${T.red}; --ink: ${T.ink}; --pencil: ${T.pencil}; --rule: ${MJ.rgba(T.line, .45)}; --here: ${MJ.rgba(T.select, .55)}; }`;
+    :root { --paper: ${T.paper}; --red: ${T.red}; --ink: ${T.ink}; --pencil: ${T.pencil}; --rule: ${MJ.rgba(T.line, .45)}; --here: ${MJ.rgba(T.select, .55)};
+      --light: ${MJ.rgba(T.paper_light, .78)}; --hint: ${MJ.rgba(T.ink, .27)}; --track: ${MJ.rgba(T.ink, .18)};
+      --chip: ${MJ.rgba(T.ink, .35)}; --chip-hot: ${MJ.rgba(T.ink, .59)}; --box: ${MJ.rgba(T.ink, .47)};
+      --box-hot: ${MJ.rgba(T.ink, .67)}; --wash: ${MJ.rgba(T.ink, .07)}; --red-wash: ${MJ.rgba(T.red, .12)};
+      --red-hot: ${T.red_hot}; --paper-light: ${T.paper_light};
+      --mark: ${MJ.rgba(T.red, .3)}; }`;
   root.className = `mj ${T.kind}`;
 }
 
@@ -207,11 +212,14 @@ async function showMaker() {
   }
   const range = el("input");
   range.type = "range";
-  const num = el("input");
-  num.type = "number";
+  const num = el("span", "num");
   const lbl = el("span", "lbl");
   const lenRow = el("div", "lenrow");
   lenRow.append(lbl, range, num);
+  const fill = () => {                           // the slider's red part, up to the knob, as in the app
+    const [, lo, hi] = span();
+    range.style.setProperty("--at", `${((+range.value - lo) / (hi - lo)) * 100}%`);
+  };
   const choices = el("div");
   const span = () => opts.kind === "passphrase" ? ["words", 1, 40] : ["length", 1, 128];
 
@@ -225,7 +233,7 @@ async function showMaker() {
     return row;
   }
   function check(key, label, wide) {
-    const l = el("label", wide ? "wide" : "");
+    const l = el("label", `${wide ? "wide" : ""}${opts[key] ? " on" : ""}`);
     const c = el("input");
     c.type = "checkbox";
     c.checked = !!opts[key];
@@ -235,6 +243,7 @@ async function showMaker() {
         return say("It needs at least one kind of character.");
       }
       opts[key] = c.checked;
+      l.classList.toggle("on", c.checked);
       make();
     });
     l.append(c, el("span", null, label));
@@ -243,12 +252,13 @@ async function showMaker() {
   function build() {                             // the choices for a password, or for a passphrase
     const [key, lo, hi] = span();
     lbl.textContent = key;
-    range.min = num.min = lo;
-    range.max = num.max = hi;
-    range.value = num.value = opts[key];
+    range.min = lo;
+    range.max = hi;
+    range.value = num.textContent = opts[key];
+    fill();
     for (const kind of ["password", "passphrase"]) tab[kind].classList.toggle("on", opts.kind === kind);
     if (opts.kind === "passphrase") {
-      choices.replaceChildren(chips("case", CASES, "case"), chips("sep", SEPS, "between"));
+      choices.replaceChildren(chips("case", CASES, "case"), chips("sep", SEPS, "between words"));
     } else {
       const kinds = el("div", "kinds");
       for (const [k, label] of KINDS) kinds.append(check(k, label, k === "extended"));
@@ -273,29 +283,35 @@ async function showMaker() {
     storage.set({ maker: Object.assign({}, opts) });
     strong.textContent = `${strength(r.bits)}: about ${r.bits} bits`;
     const [key] = span();
-    range.value = num.value = opts[key];
+    range.value = num.textContent = opts[key];
+    fill();
     say("");
   }
-  range.addEventListener("input", () => { opts[span()[0]] = +range.value; num.value = range.value; make(); });
-  num.addEventListener("change", () => {
-    const [key, lo, hi] = span();
-    opts[key] = Math.max(lo, Math.min(hi, Math.round(+num.value) || lo));
-    make();
-  });
-  const copy = button("btn main", "Copy", async () => {
+  range.addEventListener("input", () => { opts[span()[0]] = +range.value; num.textContent = range.value; fill(); make(); });
+  let back = 0;
+  const copy = button("btn main copy", "Copy", async () => {
     if (!current) return;
     const text = current;
     const r = await send({ type: "copy-new", password: text });
-    if (r.copied) return say("Copied. It's cleared from the clipboard after 30 seconds.");
-    if (await browserCopy(text)) {               // My Journal isn't there: the browser copies it
-      say("Copied. (My Journal isn't running, so it stays on the clipboard until you copy something else.)");
+    let ok = !!r.copied;
+    if (ok) {
+      say("");
+    } else if ((ok = await browserCopy(text))) {  // My Journal isn't there: the browser copies it
+      say("My Journal isn't running, so it stays on the clipboard until you copy something else.");
     } else {
       say("That didn't copy. Select it above and copy it yourself.");
     }
+    if (ok) {                                    // the button says so for a moment, as in the app
+      copy.textContent = "Copied";
+      clearTimeout(back);
+      back = setTimeout(() => { copy.textContent = "Copy"; }, 1800);
+    }
   });
-  const row = el("div", "row");
-  row.append(button("link back", "back", () => start()), copy);
-  page("A strong password", tabs, out, info, lenRow, choices, row, status);
+  const row = el("div", "row makerrow");
+  row.append(button("btn", "Back", () => start()), copy);
+  const intro = el("div", "text intro", "Copy it to paste anywhere. It's cleared from the clipboard after 30 seconds.");
+  document.body.classList.add("wide");           // the app's box is a little wider than the menu
+  page("Make a strong password", intro, tabs, out, info, lenRow, choices, row, status);
   build();
   make();
 }
@@ -341,6 +357,7 @@ function render(r) {
 }
 
 async function start() {
+  document.body.classList.remove("wide");
   search = "";
   page("Your logins", el("div", "small", "Asking My Journal…"));
   const r = await send({ type: "settings" });   // is My Journal there? (says nothing about your logins)

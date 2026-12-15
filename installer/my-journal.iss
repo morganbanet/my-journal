@@ -1,7 +1,7 @@
 ; Inno Setup script for My Journal, styled like the journal's Classic theme.
 ; Build it with build.ps1, which makes the files it needs first.
 #ifndef AppVersion
-  #define AppVersion "1.2.11"
+  #define AppVersion "1.2.12"
 #endif
 #define AppExe "my-journal.exe"
 

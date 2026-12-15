@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.11"
+APP_VERSION = "1.2.12"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -7124,13 +7124,7 @@ class ConfirmBox(NotePaper, QDialog):
         self.paint_extra(p, r)
         rad = 8 if T.cafe else 4
         for key, br in self.buttons():
-            hot, down = self.hover == key, self.pressed == key
-            if not down:                            # a little edge under it, as if it stands up off the paper
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(shade(T.red, .5) if key == "yes" else qc(T.ink, 55))
-                p.drawRoundedRect(br.translated(0, 2), rad, rad)
-            else:                                   # pressed: down onto the paper
-                br = br.translated(0, 2)
+            hot, down = self.hover == key, self.pressed == key   # (flat; held down, a shade darker)
             if key == "yes":                        # the destructive one, in the theme's red ink
                 fill = shade(T.red, .74) if down else shade(T.red, .88) if hot else T.red
                 p.setPen(QPen(shade(T.red, .7), 1))
@@ -7139,7 +7133,7 @@ class ConfirmBox(NotePaper, QDialog):
                 p.setPen(QColor(T.paper_light))
             else:
                 p.setPen(QPen(qc(T.ink, 150 if hot or down else 90), 1.2))
-                p.setBrush(mix(c, T.ink, .16) if down else mix(c, T.ink, .07) if hot else shade(c, 1.04))
+                p.setBrush(qc(T.ink, 45) if down else qc(T.ink, 22) if hot else Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(br, rad, rad)
                 p.setPen(T.ink)
             if self.focus_key == key:               # which answer Enter picks
