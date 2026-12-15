@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.2.10"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -7132,6 +7132,7 @@ class PasswordMakerBox(ConfirmBox):
         self.mono.setPointSizeF(11)
         self.dragging = False
         self.password = ""
+        self.copies = 0
         self.new_password()
 
     def extra_height(self):
@@ -7250,12 +7251,28 @@ class PasswordMakerBox(ConfirmBox):
             self.opts[kind] = val
             self.new_password()
 
+    def copy(self):
+        """Copy it, and stay open (to copy it again, or make another): the button says so for a moment."""
+        self.app.copy_secret(self.password, "Password", tip=False)
+        self.copies += 1
+        self.labels["yes"] = "Copied"
+        self.update()
+        n = self.copies
+        QTimer.singleShot(1800, lambda: self.copied_done(n))
+
+    def copied_done(self, n):
+        if n == self.copies:
+            self.labels["yes"] = "Copy"
+            self.update()
+
     def mousePressEvent(self, e):
         key = self.button_at(e.position())
         if key == "track":
             self.dragging = True
             self.count_at(e.position().x())
-        elif key and key not in ("yes", "no"):
+        elif key == "yes":
+            self.copy()
+        elif key and key != "no":
             self.pick(key)
         else:
             super().mousePressEvent(e)
@@ -7281,7 +7298,9 @@ class PasswordMakerBox(ConfirmBox):
 
     def keyPressEvent(self, e):
         k, n = e.key(), self.opts[self.span()[0]]
-        if k in (Qt.Key.Key_Left, Qt.Key.Key_Down, Qt.Key.Key_Minus):
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.focus_key == "yes":
+            self.copy()
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Down, Qt.Key.Key_Minus):
             self.set_count(n - 1)
         elif k in (Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
             self.set_count(n + 1)
@@ -8816,11 +8835,9 @@ class App:
 
     def copy_strong_password(self):
         """The password maker: a strong password, its length and kinds of character as you like, to copy."""
-        box = PasswordMakerBox(self, self.book)
-        ok = box.exec() == QDialog.DialogCode.Accepted
+        box = PasswordMakerBox(self, self.book)          # (Copy copies and stays open; Close closes it)
+        box.exec()
         self.keep_password_choices(box.opts)
-        if ok:
-            self.copy_secret(box.password, "Password")
 
     def copy_secret(self, text, what, tip=True):
         if not text:

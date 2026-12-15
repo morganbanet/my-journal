@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.9.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.10.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +79,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.2.9_amd64.deb
+sudo apt install ./my-journal_1.2.10_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -162,7 +162,7 @@ The **Passwords** tab keeps your logins: name, username, password, website, grou
   - **password**: choose its **length** (1 to 128) and what's in it: **A–Z**, **a–z**, **0–9**, **symbols** and **extended ASCII** (letters like é, ß and ¿; some sites don't accept these). It has at least one of each kind you choose, once it's long enough.
   - **passphrase**: 1 to 40 random words from the [EFF's long word list](https://www.eff.org/dice) (7,776 words, so each word adds about 13 bits), in **lower**, **Title**, **UPPER** or **mIxEd** case (each letter upper or lower at random), with **-**, a space, **.**, **_** or nothing between the words, and a number on one word if you like.
   - It says how strong it is (weak, fair, strong or very strong, in bits). **make another** makes a new one; drag the slider, scroll, or use the arrow keys to change the length.
-  - **Copy** puts it on the clipboard for 30 seconds, kept out of clipboard history, like any password. Your choices are kept for next time, and the browser extension's maker uses them too.
+  - **Copy** puts it on the clipboard for 30 seconds, kept out of clipboard history, like any password. The maker stays open (to copy it again or make another) until you **Close** it. Your choices are kept for next time, and the browser extension's maker uses them too.
 - **Logins saved from the browser** are named after the site, in lower case: *google*, *open university*, *universal credit*. GOV.UK services each count as their own site (a login for Universal Credit isn't offered on other `service.gov.uk` sites).
 - Logins are part of your journal, so they're in **backups** and in the **folder you choose**, still locked with your journal's password. Logins set up with a separate Passwords password in an earlier version ask for that once, then switch to your journal's password.
 
