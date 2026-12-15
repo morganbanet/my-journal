@@ -28,6 +28,19 @@ python3 -m PyInstaller "$root/autofill_host.py" \
     --exclude-module tkinter --exclude-module unittest
 cp -r "$root/browser-extension" "$build/dist/my-journal/browser-extension"
 
+# PyInstaller also packs the build machine's own system libraries (GLib, GTK, X11, keyboard, fonts, OpenSSL...).
+# Loaded beside a newer Linux's copies of the same libraries, they crash the app, so take them out and
+# use the system's (the package depends on them). Keep only what Linux doesn't have: Qt, PySide, Python,
+# and the ICU and FFmpeg that come with Qt. Qt's GTK theme plugin goes too: it's what pulled GTK in.
+internal="$build/dist/my-journal/_internal"
+for lib in "$internal"/*.so*; do
+    case "$(basename "$lib")" in
+        libQt6*|libpyside6*|libshiboken6*|libpython3*|libicu*|libavcodec*|libavformat*|libavutil*|libswresample*|libswscale*|*.cpython-*|_*) ;;
+        *) rm -f "$lib" ;;
+    esac
+done
+rm -f "$internal/PySide6/Qt/plugins/platformthemes/libqgtk3.so"
+
 # 3. the package: the app in /opt, a command, a menu entry and its icon
 pkg="$build/pkg"
 mkdir -p "$pkg/DEBIAN" "$pkg/opt" "$pkg/usr/bin" "$pkg/usr/share/applications" "$pkg/usr/share/doc/my-journal"
@@ -63,10 +76,13 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Installed-Size: $size_kb
-Depends: libc6, libgl1, libegl1, libfontconfig1, libfreetype6, libdbus-1-3, libxkbcommon0, libxkbcommon-x11-0,
- libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-util1,
- libxcb-shape0, libxcb-xinerama0, libxcb-xkb1, libx11-xcb1, libglib2.0-0t64 | libglib2.0-0,
- libpulse0, libasound2t64 | libasound2, libva2, libva-drm2
+Depends: libc6, libstdc++6, libgcc-s1, zlib1g, libzstd1, libbz2-1.0, liblzma5, libexpat1, libffi8,
+ libssl3t64 | libssl3, libglib2.0-0t64 | libglib2.0-0, libdbus-1-3, libfontconfig1, libfreetype6,
+ libpng16-16t64 | libpng16-16, libgssapi-krb5-2, libgl1, libegl1, libdrm2, libwayland-client0,
+ libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1,
+ libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render0,
+ libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-util1, libxcb-xfixes0, libxcb-xkb1,
+ libxcb-glx0, libxext6, libxrandr2, libxrender1, libpulse0, libva2, libva-drm2
 Recommends: gnome-keyring | kwalletmanager
 Maintainer: My Journal <noreply@users.noreply.github.com>
 Homepage: https://github.com/morganbanet/my-journal

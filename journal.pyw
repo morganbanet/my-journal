@@ -42,7 +42,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -8535,7 +8535,8 @@ def main():
             and not os.environ.get("QT_QPA_PLATFORM"):
         import ctypes.util                           # (X11 through XWayland, if Qt's X11 part can load: it needs this)
         if ctypes.util.find_library("xcb-cursor"):
-            os.environ["QT_QPA_PLATFORM"] = "xcb"    # Wayland won't let windows (or notes) be put where you left them
+            os.environ["QT_QPA_PLATFORM"] = "xcb;wayland"   # Wayland won't let windows (or notes) be put where
+                                                            # you left them; still Wayland if X11 won't open
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     qapp = QApplication(sys.argv)
     qapp.setDesktopFileName("my-journal")            # Linux: the menu entry's icon and name for the window
