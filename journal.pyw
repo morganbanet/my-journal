@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.14"
+APP_VERSION = "1.2.15"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -1303,6 +1303,8 @@ class Store:
         self.notes = []     # {id, text, color, x, y, w, h, visible, pinned}
         self.shop_lists = []    # archived shopping lists, kept as they were: {id, archived, items: [{text, got}]}
         self.vault = None   # saved logins: sealed with the Passwords password, base64
+        self.vault_key = None   # ...and the key that opens them, base64: kept inside the journal, so Passwords
+                                # open whenever the journal does (no second password)
         self.vault_sites = []   # Autofill.tag() of each login's site, for "there's a login here" while locked
         self.settings = {}
         self.recovered_from = None
@@ -1434,6 +1436,7 @@ class Store:
                                         "items": [{"text": t.get("text", ""), "got": True} for t in ts]})
             self.todos[:] = [t for t in self.todos if not any(t is o for o in old)]
         self.vault = raw.get("vault")       # saved logins, sealed with their own password (or None)
+        self.vault_key = raw.get("vault_key") if self.vault else None
         self.vault_sites = list(raw.get("vault_sites") or [])
         for note in self.notes:                 # the old bright yellow is now a soft cream
             if note.get("color", "").lower() == "#f4e3a0":
@@ -1457,6 +1460,8 @@ class Store:
             out["shop_lists"] = self.shop_lists
         if self.vault:
             out["vault"] = self.vault
+            if self.vault_key:
+                out["vault_key"] = self.vault_key
             if self.vault_sites:
                 out["vault_sites"] = self.vault_sites
         return out
@@ -8156,9 +8161,15 @@ class App:
         qapp.setWindowIcon(self.icon)
         self.sounds = Sounds(self)
         qapp.installEventFilter(self.sounds)
+        typed = []                                   # the password, if it's typed to open the journal now
         if self.store.needs_password:
+            def opens(v):
+                why = self.store.unlock(v[0])
+                if not why:
+                    typed.append(v[0])
+                return why
             if not PasswordBox.get(self, None, "My Journal is locked", "Type your password to open your journal.",
-                                   ["password"], lambda v: self.store.unlock(v[0]), yes="Open", no="Quit"):
+                                   ["password"], opens, yes="Open", no="Quit"):
                 raise SystemExit(0)
             self.T = Theme(self.settings["theme"])
         self.settings["ask_password"] = bool(self.store.pw_key)
@@ -8187,6 +8198,7 @@ class App:
             self.book.show()
         else:
             self.book_locked = self.locks("close")  # (waiting in the tray, as if it had been closed)
+        self.vault_open(typed[0] if typed else None)  # Passwords open with the journal: no second password
         self.last_input = time.monotonic()           # when you last typed, clicked or moved the mouse in the app
         self.idle_watch = IdleWatch(self)
         qapp.installEventFilter(self.idle_watch)
@@ -8373,6 +8385,7 @@ class App:
             if entries is not None:
                 vkey, vsalt = Vault.new_key(new)
                 st.vault = base64.b64encode(Vault.seal(entries, vkey, vsalt)).decode()
+                st.vault_key = base64.b64encode(vkey).decode()
                 if self.vault is not None:
                     self.vault.update(key=vkey, salt=vsalt, entries=entries)
         key, salt = Vault.new_key(new)
@@ -8840,12 +8853,55 @@ class App:
 
     # -- passwords
     def passwords_opened(self):
-        if self.store.vault and self.vault is None:
-            self.vault_unlock()
+        if self.store.vault and self.vault is None and not self.vault_open():
+            self.vault_unlock()          # (only once, the first time on this PC: its key isn't kept here yet)
+
+    def keep_vault_key(self, key):
+        """Keep the key that opens Passwords inside the journal (encrypted with it), so they open with it."""
+        kept = base64.b64encode(key).decode()
+        if self.store.vault_key != kept:
+            self.store.vault_key = kept
+            self.schedule_save()
+
+    def vault_open(self, password=None):
+        """Open Passwords along with the journal, without asking: with the key kept in the journal, or the
+        journal's password just typed. Not while the book's locked. True if they're open."""
+        if self.vault is not None:
+            return True
+        st = self.store
+        if not st.vault or self.book_locked:
+            return False
+        try:
+            raw = base64.b64decode(st.vault)
+            head = Vault.backup_info(raw)
+        except (ValueError, KeyError, TypeError):
+            return False
+        keys = []
+        if st.vault_key:
+            try:
+                keys.append(base64.b64decode(st.vault_key))
+            except ValueError:
+                pass
+        if password:
+            try:
+                keys.append(Vault.key_for(raw, password))
+            except (BadPassword, ValueError, KeyError, TypeError):
+                pass
+        for key in keys:
+            try:
+                entries = Vault.open_with_key(raw, key)
+            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                continue
+            self.vault = {"key": key, "salt": base64.b64decode(head["salt"]), "entries": entries}
+            self.keep_vault_key(key)
+            if self.book.mode == "passwords":
+                self.book.render_spread()
+            return True
+        return False
 
     def vault_setup(self):
         pw = self.ask_journal_pw("Set up Passwords", "Your saved logins are locked with your journal's password, "
-                                 "and you'll type it to open them after the book's been closed.", "Set up")
+                                 "and open whenever your journal does.", "Set up")
         if not pw:
             return
         key, salt = Vault.new_key(pw)              # its own salt: the key only comes from typing the password
@@ -8876,7 +8932,7 @@ class App:
             except (ValueError, KeyError, TypeError, zlib.error):
                 return "Your saved passwords are damaged."
             got["pw"] = v[0]
-        if not PasswordBox.get(self, self.book, "Passwords are locked",
+        if not PasswordBox.get(self, self.book, "Open your passwords",
                                (why + " " if why else "") + "Type your journal's password to open them.",
                                ["your journal's password"], check, yes="Open"):
             return
@@ -8903,6 +8959,7 @@ class App:
                 key, salt = Vault.new_key(got["pw"])
                 self.remember_journal_pw(salt, key)
                 self.schedule_save()
+            self.keep_vault_key(got["key"])              # from now on they open with the journal
             sites = sorted({Autofill.tag(Autofill.base(h)) for e in got["entries"] for h in Autofill.login_hosts(e)})
             if sites != self.store.vault_sites:         # logins saved before autofill: note their sites
                 self.store.vault_sites = sites
@@ -8927,6 +8984,7 @@ class App:
     def vault_save(self):
         v = self.vault
         self.store.vault = base64.b64encode(Vault.seal(v["entries"], v["key"], v["salt"])).decode()
+        self.store.vault_key = base64.b64encode(v["key"]).decode()
         self.store.vault_sites = sorted({Autofill.tag(Autofill.base(h)) for e in v["entries"] for h in Autofill.login_hosts(e)})
         self.schedule_save()
 
@@ -8940,6 +8998,7 @@ class App:
             self.vault["salt"] = base64.b64decode(Vault.backup_info(raw)["salt"])
         except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
             self.vault = None
+            self.vault_open()
 
     def selected_login(self):
         if self.vault is None:
@@ -9258,6 +9317,7 @@ class App:
             self.tuck_away(True)
         else:
             self.book_locked = True                  # already in the tray: it opens with the password now
+            self.vault_lock()
 
     def show_main(self):
         if self.book_locked and not self.book.isVisible():
@@ -9277,6 +9337,7 @@ class App:
             if not ok:
                 return
             self.book_locked = False
+            self.vault_open(ok[0])                   # and Passwords with it
         was_hidden = not self.book.isVisible()
         self.book.showNormal()
         self.book.raise_()
@@ -9306,7 +9367,8 @@ class App:
         self.save_now()
         self.book.hide()
         self.book_locked = lock
-        self.vault_lock()                            # closing the book locks Passwords (minimizing doesn't)
+        if lock:
+            self.vault_lock()                        # Passwords lock when the journal does
 
     def minimize_book(self):
         if self.locks("minimize"):
@@ -9465,7 +9527,7 @@ class App:
 
     def autofill_unlock(self, why):
         """Unlock Passwords for the browser. With the book closed, they lock again 5 minutes after the last use."""
-        if self.vault is not None:
+        if self.vault is not None or self.vault_open():
             return True
         if self.autofill_busy or self.asking:
             return False
@@ -9674,7 +9736,7 @@ class App:
         return {"saved": True, "updated": updated}
 
     def autofill_lock_again(self):
-        if not self.book.isVisible():
+        if not self.book.isVisible() and self.book_locked:   # (opened for the browser while the journal's locked)
             self.vault_lock()
 
     def autofill_setup(self):
