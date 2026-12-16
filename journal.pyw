@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.15"
+APP_VERSION = "1.2.16"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -1837,9 +1837,11 @@ class LinedTextEdit(QTextEdit):
     def _on_page(self, e):
         """A click (or a drag) below a page's last line goes on its last line, not the next page's first; above
         its first line, on its first line, not the last of the page before."""
+        if self.pinned is None:                  # (not a journal page: a box like a login's notes)
+            return e
         top, bottom = 2, self.lines * self.page.L - 2
         y = e.position().y()
-        if self.pinned is None or top <= y <= bottom:
+        if top <= y <= bottom:
             return e
         pos = QPointF(e.position().x(), min(max(y, top), bottom))
         return QMouseEvent(e.type(), pos, e.globalPosition(), e.button(), e.buttons(), e.modifiers())
@@ -3754,6 +3756,33 @@ class PasswordListContent(Content):
         p.setPen(shade(T.red, .75) if self.hover == ("gen", None) else T.red)
         p.drawText(QPointF(r.left(), r.top() + self.page.base), self.GEN)
 
+    def lock_rect(self):
+        """**lock** (with a little padlock), at the top right: locks the whole journal now."""
+        pg = self.page
+        fm = QFontMetricsF(self.f.hand)
+        w = fm.horizontalAdvance("lock") + 20
+        hfm = QFontMetricsF(self.f.head(self.T))
+        y = 20 + hfm.ascent() - self.scroll                 # on the title's line
+        return QRectF(pg.x1 - w, y - fm.ascent() - 2, w, fm.height() + 4)
+
+    def paint_lock(self, p):
+        T, r = self.T, self.lock_rect()
+        col = shade(T.red, .75) if self.hover == ("locknow", None) else T.red
+        cx, by = r.left() + 6, r.top() + r.height() * .62      # a small padlock, drawn in the red ink
+        p.setPen(QPen(col, 1.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        shackle = QPainterPath(QPointF(cx - 3.6, by - 3))
+        shackle.lineTo(cx - 3.6, by - 6)
+        shackle.arcTo(QRectF(cx - 3.6, by - 9.8, 7.2, 7.6), 180, -180)
+        shackle.lineTo(cx + 3.6, by - 3)
+        p.drawPath(shackle)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(cx - 5.5, by - 3.5, 11, 8.5), 1.6, 1.6)
+        p.setFont(self.f.hand)
+        p.setPen(col)
+        p.drawText(QPointF(r.left() + 20, r.top() + 2 + QFontMetricsF(self.f.hand).ascent()), "lock")
+
     def items(self):
         app, pg = self.app, self.page
         fm = QFontMetricsF(self.f.hand)
@@ -3764,7 +3793,7 @@ class PasswordListContent(Content):
             x = (pg.x0 + pg.x1 - w) / 2 if app.store.vault else pg.x0
             return [(QRectF(x, pg.baseline(k) - fm.ascent(), w, fm.height()), ("lock", None), action), gen]
         out = [(QRectF(pg.x0, pg.row_top(1) - self.scroll, fm.horizontalAdvance("+ add a login"), pg.L),
-                ("add", None), app.add_login), gen]
+                ("add", None), app.add_login), gen, (self.lock_rect(), ("locknow", None), app.lock_now)]
         for i, row in enumerate(self.rows):
             r = QRectF(pg.x0 - 6, pg.row_top(self.LIST_K + i) - self.scroll + 2, pg.x1 - pg.x0 + 12, pg.L)
             if row[0] == "group":
@@ -3899,7 +3928,7 @@ class PasswordListContent(Content):
                 p.setFont(f.hand_small)
                 p.setPen(T.pencil)
                 p.drawText(QRectF(pg.x0, pg.row_top(8), pg.x1 - pg.x0, pg.L), CENTER,
-                           "it locks again whenever you close the book")
+                           "it opens with your journal's password")
             else:
                 p.setFont(f.hand)
                 p.setPen(T.ink)
@@ -3910,8 +3939,8 @@ class PasswordListContent(Content):
                 p.setPen(T.pencil)
                 sfm = QFontMetricsF(f.hand_small)
                 for j, ln in enumerate(wrap_text(sfm, "They're locked with your journal's password, on top of the "
-                                                      "journal's own encryption, and lock again whenever you close "
-                                                      "the book.",
+                                                      "journal's own encryption, and open and lock along with your "
+                                                      "journal.",
                                                  pg.x1 - pg.x0)):
                     p.drawText(QPointF(pg.x0, pg.baseline(3 + j)), ln)
             p.setFont(f.hand)
@@ -3920,6 +3949,7 @@ class PasswordListContent(Content):
             p.drawText(QPointF(r.left(), pg.baseline(k)), text)
             self.paint_gen(p)
             return
+        self.paint_lock(p)
         # search: a little magnifying glass
         y0 = pg.baseline(0) - self.scroll
         p.setPen(QPen(T.pencil, 1.6))
@@ -5036,6 +5066,7 @@ class BookWindow(QWidget):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(lambda: self.app.open_find())
+        QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(lambda: self.app.lock_now())   # lock it now
         self.spread = self.today_spread()                # (needs the pages, to know how much fits on one)
         self.render_spread()
 
@@ -9274,6 +9305,7 @@ class App:
         self.tray.setToolTip("My Journal")
         m = self.tray_menu = QMenu()
         self.tray_open = m.addAction("Open journal", self.show_main)
+        self.tray_lock = m.addAction("Lock journal", self.lock_now)
         m.addAction("New sticky note", self.new_note)
         m.addSeparator()
         self.tray_show = m.addAction("Show all sticky notes", self.show_all_notes)
@@ -9289,6 +9321,7 @@ class App:
         self.tray.show()
 
     def update_tray_menu(self):
+        self.tray_lock.setEnabled(not self.book_locked)
         notes = self.store.notes
         shown = sum(1 for n in notes if n.get("visible"))
         self.tray_show.setEnabled(shown < len(notes))
@@ -9297,6 +9330,25 @@ class App:
     def tray_clicked(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
             self.show_main()
+
+    def lock_now(self):
+        """Lock the whole journal now (Passwords too): it opens again with your journal's password."""
+        if self.book_locked or self.asking or QApplication.activeModalWidget():
+            return
+        if not self.journal_pw() and not self.ask_journal_pw(
+                "Lock your journal?", "It'll ask for your journal's password before it opens again.", "Lock"):
+            return
+        if not self.login_leave_ok():                # changes to a login: saved, dropped, or not locking yet
+            return
+        if self.tray is not None:
+            self.tuck_away(True)                     # into the tray, locked
+        else:                                        # no tray to wait in: it asks straight away
+            self.close_maker()
+            self.save_now()
+            self.book.hide()
+            self.book_locked = True
+            self.vault_lock()
+            QTimer.singleShot(0, self.show_main)
 
     # -- windows
     def locks(self, when):

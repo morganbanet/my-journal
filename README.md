@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.15.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.2.16.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +79,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.2.15_amd64.deb
+sudo apt install ./my-journal_1.2.16_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -152,7 +152,7 @@ The **Passwords** tab keeps your logins: title, username, password, website, gro
 
 - **The first time**, choose **set up Passwords** and type your journal's password (see **Your journal's password** below). If your journal hasn't got one yet, you choose it here.
 - **One password for everything:** Passwords open whenever your journal does, with no second password. If My Journal asks for your password when it starts, or when you open the book after it's locked, typing it opens Passwords too. On a PC that opens your journal without asking, Passwords open without asking as well (after typing the password there once, the first time on that PC).
-- **Locking:** Passwords lock when your journal locks: when it's closed, minimized or left idle, as you've chosen (see **Locking it with your password** below), and when you quit. They stay locked inside the journal's own encryption either way.
+- **Locking:** **lock** (with the padlock, at the top right of the Passwords page) locks your whole journal there and then, Passwords too. So do **Ctrl+L** and **Lock journal** in the tray menu. Passwords also lock when your journal locks by itself: when it's closed, minimized or left idle, as you've chosen (see **Locking it with your password** below), and when you quit. They stay locked inside the journal's own encryption either way.
 - **+ add a login** starts a new one with a strong password already filled in. It's added to the list when you save it (**don't add it** drops it). **search** filters by title, username, website or group.
 - **Saving changes:** what you change on a login isn't kept straight away. The page says **changes not saved yet**, and **save changes** (or **Enter** in a line, or **Ctrl+S**) keeps them; **undo changes** puts it back as it was. Choosing another login, or another tab, with changes not saved asks whether to **Save** them, **Don't save**, or **Cancel** and stay. Changes not saved are dropped when Passwords lock.
 - **Groups:** type a group into a login's **group** line (for example *Work*, *Shopping* or *Money*). Once any login has a group, the list shows each group under its own heading, with how many logins are in it and its logins set in under it, and logins without one go under **no group** at the end. As you type a group, the groups you already have come up to pick from. Capitals and spaces don't matter: *Work* and *work* are the same group. Click a heading to fold its logins away, or click it again to open them. Searching opens every group, and folded groups open again when Passwords locks. Clear a login's group line to take it out of its group.
@@ -238,6 +238,8 @@ Your journal has one password, used for everything that asks for one: **locking 
 - **On your other PCs**, the next time they look at the folder, the book closes up to a **Waiting for your password** page (with a padlock) in place of the journal, to-dos, sticky notes and passwords, so it never looks empty and nothing gets written into a copy that's out of date. Click **type the password** there (or in Settings, which still opens) and everything comes back. Settings also has **keep it on this PC only**, to use that PC's own copy instead. A PC set to ask for the password at start-up takes the new password there. The same happens if you install My Journal on a PC that ran an older copy with a different password.
 
 ### Locking it with your password
+
+**To lock it now,** press **Ctrl+L**, choose **Lock journal** in the tray menu, or click **lock** at the top of the Passwords page. The book goes to the tray, locked, and opens again with your journal's password (Passwords too). If your journal hasn't got a password yet, you choose one first.
 
 In **Settings**, on the This Journal page, under **Lock it with your password when…**, choose any of these, all of them, or none:
 
