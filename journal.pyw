@@ -38,12 +38,16 @@ try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except ImportError:          # only used to keep to one copy of the app running
     QLocalServer = QLocalSocket = None
+try:                         # your phone, over the home Wi-Fi
+    from PySide6.QtNetwork import QTcpServer, QUdpSocket, QHostAddress, QNetworkInterface, QAbstractSocket
+except ImportError:
+    QTcpServer = None
 try:
     from PySide6.QtMultimedia import QSoundEffect
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.16"
+APP_VERSION = "1.3.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -419,6 +423,282 @@ class Autofill:
     def tag(host):
         """A one-way code for a site, so locked logins can say "there's one for this site" without saying which."""
         return hashlib.sha256(("my-journal-autofill:" + host).encode("utf-8")).hexdigest()[:20]
+
+
+# ---------------------------------------------------------------- your phone, over the home Wi-Fi
+def qr_matrix(data):
+    """A QR code for some bytes (byte mode, medium error correction, versions 1-10): rows of True for dark."""
+    ECC = (10, 16, 26, 18, 24, 16, 18, 22, 22, 26)            # error-correction bytes per block, level M
+    BLOCKS = (1, 1, 1, 2, 2, 4, 4, 4, 5, 5)
+
+    def raw_bytes(ver):
+        n = (16 * ver + 128) * ver + 64
+        if ver >= 2:
+            a = ver // 7 + 2
+            n -= (25 * a - 10) * a - 55
+            if ver >= 7:
+                n -= 36
+        return n // 8
+
+    for ver in range(1, 11):
+        cap = raw_bytes(ver) - ECC[ver - 1] * BLOCKS[ver - 1]
+        if 4 + (8 if ver < 10 else 16) + 8 * len(data) <= cap * 8:
+            break
+    else:
+        raise ValueError("too long for a QR code")
+    bits = []
+
+    def put(v, n):
+        bits.extend((v >> i) & 1 for i in range(n - 1, -1, -1))
+    put(4, 4)
+    put(len(data), 8 if ver < 10 else 16)
+    for b in data:
+        put(b, 8)
+    put(0, min(4, cap * 8 - len(bits)))
+    put(0, -len(bits) % 8)
+    words = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    pad = 0xEC
+    while len(words) < cap:
+        words.append(pad)
+        pad ^= 0xEC ^ 0x11
+    # Reed-Solomon over GF(256)
+    exp, log = [0] * 512, [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i], log[x] = x, i
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11D
+    for i in range(255, 512):
+        exp[i] = exp[i - 255]
+    mul = lambda a, b: 0 if a == 0 or b == 0 else exp[log[a] + log[b]]
+    n_ecc, n_blocks, raw = ECC[ver - 1], BLOCKS[ver - 1], raw_bytes(ver)
+    gen = [1]
+    for i in range(n_ecc):                    # (x - a^0)(x - a^1)...: highest power first
+        nxt = [0] * (len(gen) + 1)
+        for j, g in enumerate(gen):
+            nxt[j] ^= g
+            nxt[j + 1] ^= mul(g, exp[i])
+        gen = nxt
+    short = n_blocks - raw % n_blocks
+    short_len = raw // n_blocks
+    blocks, k = [], 0
+    for i in range(n_blocks):
+        dlen = short_len - n_ecc + (0 if i < short else 1)
+        dat = words[k:k + dlen]
+        k += dlen
+        rem = [0] * n_ecc
+        for b in dat:
+            f = b ^ rem[0]
+            rem = rem[1:] + [0]
+            for j in range(n_ecc):
+                rem[j] ^= mul(gen[j + 1], f)
+        blocks.append((dat, rem))
+    out = []
+    for i in range(short_len - n_ecc + 1):
+        for dat, _ in blocks:
+            if i < len(dat):
+                out.append(dat[i])
+    for i in range(n_ecc):
+        for _, rem in blocks:
+            out.append(rem[i])
+    size = ver * 4 + 17
+    dark = [[False] * size for _ in range(size)]
+    fixed = [[False] * size for _ in range(size)]
+
+    def setf(x, y, v):
+        dark[y][x], fixed[y][x] = bool(v), True
+    for i in range(size):                      # timing
+        setf(6, i, i % 2 == 0)
+        setf(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):      # finders, with their light borders
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                xx, yy = cx + dx, cy + dy
+                if 0 <= xx < size and 0 <= yy < size:
+                    d = max(abs(dx), abs(dy))
+                    setf(xx, yy, d not in (2, 4))
+    if ver > 1:                                # alignment patterns
+        na = ver // 7 + 2
+        step = (ver * 8 + na * 3 + 5) // (na * 4 - 4) * 2
+        pos = [6] + sorted(size - 7 - i * step for i in range(na - 1))
+        for i, ax in enumerate(pos):
+            for j, ay in enumerate(pos):
+                if (i, j) in ((0, 0), (0, na - 1), (na - 1, 0)):
+                    continue
+                for dy in range(-2, 3):
+                    for dx in range(-2, 3):
+                        setf(ax + dx, ay + dy, max(abs(dx), abs(dy)) != 1)
+
+    def format_bits(mask):
+        d = (0 << 3) | mask                    # level M is 00
+        r = d
+        for _ in range(10):
+            r = (r << 1) ^ ((r >> 9) * 0x537)
+        b = (d << 10 | r) ^ 0x5412
+        bit = lambda i: (b >> i) & 1
+        for i in range(6):
+            setf(8, i, bit(i))
+        setf(8, 7, bit(6))
+        setf(8, 8, bit(7))
+        setf(7, 8, bit(8))
+        for i in range(9, 15):
+            setf(14 - i, 8, bit(i))
+        for i in range(8):
+            setf(size - 1 - i, 8, bit(i))
+        for i in range(8, 15):
+            setf(8, size - 15 + i, bit(i))
+        setf(8, size - 8, 1)
+    format_bits(0)                             # (reserves its places; drawn for real once the mask is chosen)
+    if ver >= 7:
+        r = ver
+        for _ in range(12):
+            r = (r << 1) ^ ((r >> 11) * 0x1F25)
+        b = ver << 12 | r
+        for i in range(18):
+            v = (b >> i) & 1
+            a, c = size - 11 + i % 3, i // 3
+            setf(a, c, v)
+            setf(c, a, v)
+    i, total = 0, len(out) * 8
+    right = size - 1
+    while right >= 1:                          # the zigzag, two columns at a time
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                y = size - 1 - vert if (right + 1) & 2 == 0 else vert
+                if not fixed[y][x] and i < total:
+                    dark[y][x] = bool((out[i >> 3] >> (7 - (i & 7))) & 1)
+                    i += 1
+        right -= 2
+    masks = (lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
+             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
+             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0)
+
+    def flip(m):
+        for y in range(size):
+            for x in range(size):
+                if not fixed[y][x] and masks[m](x, y):
+                    dark[y][x] = not dark[y][x]
+
+    def penalty():
+        score = 0
+        lines = dark + [list(c) for c in zip(*dark)]
+        for ln in lines:
+            run, prev = 0, None
+            for v in ln:
+                run = run + 1 if v == prev else 1
+                prev = v
+                if run == 5:
+                    score += 3
+                elif run > 5:
+                    score += 1
+            s = "".join("1" if v else "0" for v in ln)
+            score += 40 * (s.count("10111010000") + s.count("00001011101"))
+        for y in range(size - 1):
+            for x in range(size - 1):
+                if dark[y][x] == dark[y][x + 1] == dark[y + 1][x] == dark[y + 1][x + 1]:
+                    score += 3
+        n = sum(map(sum, dark))
+        score += abs(n * 20 - size * size * 10) // (size * size) * 10
+        return score
+    best = None
+    for m in range(8):
+        flip(m)
+        format_bits(m)
+        sc = penalty()
+        if best is None or sc < best[0]:
+            best = (sc, m)
+        flip(m)
+    flip(best[1])
+    format_bits(best[1])
+    return dark
+
+
+def login_stamp():
+    """When a login was last changed, to the second (UTC): which copy wins when your phone and PC both changed it."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def merge_gone(a, b):
+    """Deleted logins, {id: when}, from both sides: the later time each, forgetting those over a year old."""
+    out = dict(a or {})
+    for k, v in (b or {}).items():
+        if isinstance(k, str) and isinstance(v, str) and v > out.get(k, ""):
+            out[k] = v
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {k: v for k, v in out.items() if v >= old}
+
+
+def merge_logins(mine, theirs, gone):
+    """This PC's logins and a phone's together: each login as it was changed last (this PC's on a tie),
+    leaving out any deleted since."""
+    out = {}
+    for e in list(mine):
+        out[e["id"]] = e
+    for e in theirs:
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+            continue
+        cur = out.get(e["id"])
+        if cur is None or (e.get("edited") or "") > (cur.get("edited") or ""):
+            out[e["id"]] = e
+    return [e for k, e in out.items() if not (k in gone and gone[k] >= (e.get("edited") or ""))]
+
+
+class PhoneLink:
+    """Your phone keeps a copy of your logins, and the two keep in step over your Wi-Fi (both ways).
+    Paired once by a QR code that carries a secret only the two of them know; every message between them is
+    sealed with it (AES-256-GCM), and the logins inside are still sealed with your journal's password."""
+    PORT = 47390                  # TCP for syncing, UDP for "where are you?" (on a new address)
+    VERSION = 1
+
+    @staticmethod
+    def msg_key(secret):
+        return hmac.new(secret, b"my-journal phone link 1", hashlib.sha256).digest()
+
+    @classmethod
+    def seal(cls, secret, phone, way, obj):
+        nonce = secrets.token_bytes(12)
+        body, tag = Vault.aes_gcm(cls.msg_key(secret), nonce, json.dumps(obj).encode("utf-8"),
+                                  ("MJ1|" + way + "|" + phone).encode())
+        return {"phone": phone, "nonce": base64.b64encode(nonce).decode(), "box": base64.b64encode(body + tag).decode()}
+
+    @classmethod
+    def open(cls, secret, phone, way, msg):
+        box = base64.b64decode(msg["box"])
+        if len(box) < 16:
+            raise BadPassword()
+        data = Vault.aes_gcm(cls.msg_key(secret), base64.b64decode(msg["nonce"]), box[:-16],
+                             ("MJ1|" + way + "|" + phone).encode(), box[-16:])
+        return json.loads(data.decode("utf-8"))
+
+    @staticmethod
+    def addresses():
+        """This PC's addresses on the home network (IPv4)."""
+        out = []
+        if QTcpServer is None:
+            return out
+        for iface in QNetworkInterface.allInterfaces():
+            fl = iface.flags()
+            if not (fl & QNetworkInterface.InterfaceFlag.IsUp and fl & QNetworkInterface.InterfaceFlag.IsRunning) \
+                    or fl & QNetworkInterface.InterfaceFlag.IsLoopBack:
+                continue
+            for entry in iface.addressEntries():
+                a = entry.ip()
+                if a.protocol() == QAbstractSocket.NetworkLayerProtocol.IPv4Protocol and not a.isLoopback():
+                    t = a.toString()
+                    if t.startswith(("10.", "192.168.")) or re.match(r"172\.(1[6-9]|2\d|3[01])\.", t):
+                        out.append(t)
+        return out
+
+    @staticmethod
+    def pair_text(pc, phone, secret, port, addrs):
+        """What the pairing QR code says."""
+        return "MJP1|" + pc + "|" + phone + "|" + base64.urlsafe_b64encode(secret).decode().rstrip("=") + "|" + \
+            str(port) + "|" + ",".join(addrs[:4])
 
 
 class Autostart:
@@ -1232,7 +1512,7 @@ def write_file(path, data):
 SHARED_NAME = "journal.myjournal"        # the journal's file, in a folder you choose
 OLD_SHARED_NAMES = ("My Journal.myjournal",)     # what earlier builds called it: renamed when found
 LOCAL_KEYS = ("book_pos", "autostart", "seen_tray_hint", "ask_password", "ask_on_open", "lock_minimize", "lock_close",
-              "lock_idle", "autofill_ask")    # settings that belong to each PC, not the journal
+              "lock_idle", "autofill_ask", "phones")    # settings that belong to each PC, not the journal
 
 
 class Conflict(Exception):
@@ -1306,6 +1586,7 @@ class Store:
         self.vault_key = None   # ...and the key that opens them, base64: kept inside the journal, so Passwords
                                 # open whenever the journal does (no second password)
         self.vault_sites = []   # Autofill.tag() of each login's site, for "there's a login here" while locked
+        self.vault_gone = {}    # logins deleted: {id: when}, so a phone deletes them too (and doesn't bring them back)
         self.settings = {}
         self.recovered_from = None
         # when it's kept in a folder you chose, this PC's file is a copy of it, which also holds
@@ -1438,6 +1719,7 @@ class Store:
         self.vault = raw.get("vault")       # saved logins, sealed with their own password (or None)
         self.vault_key = raw.get("vault_key") if self.vault else None
         self.vault_sites = list(raw.get("vault_sites") or [])
+        self.vault_gone = dict(raw.get("vault_gone") or {}) if self.vault else {}
         for note in self.notes:                 # the old bright yellow is now a soft cream
             if note.get("color", "").lower() == "#f4e3a0":
                 note["color"] = NOTE_COLORS["Cream"]
@@ -1464,6 +1746,8 @@ class Store:
                 out["vault_key"] = self.vault_key
             if self.vault_sites:
                 out["vault_sites"] = self.vault_sites
+            if self.vault_gone:
+                out["vault_gone"] = self.vault_gone
         return out
 
     def fingerprint(self):
@@ -4154,6 +4438,7 @@ class PasswordDetailContent(Content):
                     continue
             self.login[key] = text
         self.login["changed"] = dt.date.today().isoformat()
+        self.login["edited"] = login_stamp()
         if new:
             self.app.vault["entries"].append(self.login)
             self.book.vault_new = None
@@ -4583,6 +4868,19 @@ class AboutContent(ScrollingRows):
                 ("links", [(("backup", "export"), "export a backup", app.export_backup),
                            (("backup", "import"), "import a backup", app.import_backup)]),
                 ("text", "a password-locked copy of everything, to keep safe", f.hand_small, T.pencil)]
+        if QTcpServer is not None:
+            out += [("text", "", f.hand, T.ink),
+                    ("text", "Your phone", f.hand, T.ink)]
+            phones = app.phone_list()
+            for ph in phones:
+                out.append(("text", ph.get("name") or "a phone", f.hand, T.ink))
+                out.append(("text", app.phone_seen(ph), f.hand_small, T.pencil))
+            if not phones:
+                out.append(("text", "its own copy of your logins, kept in step over your Wi-Fi", f.hand_small, T.pencil))
+            links = [(("phone", "pair"), "pair a phone", app.pair_phone)]
+            if phones:
+                links.append((("phone", "forget"), "forget a phone", app.forget_phone))
+            out.append(("links", links))
         return out
 
     def rows_items(self):
@@ -7654,6 +7952,39 @@ class PasswordMakerBox(ConfirmBox):
             p.drawText(QRectF(b.right() + 9, rr.top(), rr.width() - 26, rr.height()), LEFT_MID, label)
 
 
+class PairBox(ConfirmBox):
+    """Pairing a phone: a QR code for the My Journal app on it to scan."""
+    W = 440
+
+    def __init__(self, app, parent, text):
+        self.qr = qr_matrix(text.encode("utf-8"))
+        self.paired_name = None
+        super().__init__(app, parent, "Pair your phone",
+                         "In the My Journal app on your phone, tap Pair with your PC and scan this. "
+                         "Your phone needs to be on the same Wi-Fi as this PC.", None, "Cancel")
+
+    def extra_height(self):
+        return 250
+
+    def paint_extra(self, p, r):
+        n = len(self.qr) + 8                       # (with a quiet border)
+        side = 232
+        cell = side / n
+        box = QRectF(r.center().x() - side / 2, r.top() + self.body_top + self.text_h + 14, side, side)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#ffffff"))
+        p.drawRoundedRect(box, 6, 6)
+        p.setBrush(QColor("#111111"))
+        for y, row in enumerate(self.qr):
+            for x, v in enumerate(row):
+                if v:
+                    p.drawRect(QRectF(box.left() + (x + 4) * cell, box.top() + (y + 4) * cell, cell + .3, cell + .3))
+
+    def paired(self, name):
+        self.paired_name = name
+        self.accept()
+
+
 class ChoiceBox(ConfirmBox):
     """A question with a few answers: a button for each (wrapping onto more rows if need be), and Close."""
     ROW = 46
@@ -8247,6 +8578,7 @@ class App:
         sc.activated.connect(self.new_note)
         QTimer.singleShot(200, self.book.focus_default)
         self.autofill_start()
+        self.phone_start()
         self.place_timer = QTimer()                  # notice the drive coming and going, and edits from other PCs
         self.place_timer.setInterval(3000)
         self.place_timer.timeout.connect(self.poll_place)
@@ -9109,6 +9441,7 @@ class App:
             self.book.vault_closed.discard(name.casefold())     # open, so you see it land
         else:
             e.pop("group", None)
+        e["edited"] = login_stamp()
         self.vault_save()
         if self.book.vault_sel == e["id"]:
             self.book.right.set_content(self.book.content_for(self.book.right))
@@ -9125,6 +9458,7 @@ class App:
                     e["group"] = name.strip()
                 else:
                     e.pop("group", None)
+                e["edited"] = login_stamp()
         self.book.vault_closed.discard(key)
         self.vault_save()
         self.book.render_spread()
@@ -9136,6 +9470,7 @@ class App:
                               yes="Delete", no="Keep it"):
             return
         self.vault["entries"].remove(e)
+        self.store.vault_gone[e["id"]] = login_stamp()
         self.book.vault_sel = self.book.vault_draft = None
         self.vault_save()
         self.book.render_spread()
@@ -9431,6 +9766,296 @@ class App:
     def quit_if_nothing_open(self):
         if self.tray is None and not self.book.isVisible() and not self.sticky:
             self.quit()
+
+    # -- your phone, over the home Wi-Fi
+    def phone_start(self):
+        self.phone_server = self.phone_udp = None
+        self.phone_pending = None            # a pairing under way: {"id", "key", "box"}
+        self.phone_heard = []                # messages already answered (each only once)
+        self.phone_listen()
+
+    def phone_info(self):
+        """This PC's side of the pairing (kept on this PC only): {"pc": its id, "list": [phones]}."""
+        info = self.settings.get("phones")
+        if not isinstance(info, dict) or not info.get("pc"):
+            info = {"pc": secrets.token_hex(8), "list": []}
+        return info
+
+    def phone_list(self):
+        info = self.settings.get("phones")
+        return list(info.get("list") or []) if isinstance(info, dict) else []
+
+    def phone_seen(self, ph):
+        when = ph.get("synced")
+        day = lambda d: f"{d:%B} {d.day}"
+        if not when:
+            try:
+                return "paired " + day(dt.date.fromisoformat(ph.get("paired") or "")) + ", not in step yet"
+            except ValueError:
+                return "paired, not in step yet"
+        try:
+            t = dt.datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone()
+        except ValueError:
+            return "synced"
+        today = dt.date.today()
+        on = "today" if t.date() == today else "yesterday" if t.date() == today - dt.timedelta(days=1) \
+            else day(t.date())
+        return f"last in step {on} at {t:%H:%M}"
+
+    def phone_listen(self):
+        """Listen on the home network only while there's a phone paired (or being paired)."""
+        want = QTcpServer is not None and bool(self.phone_list() or self.phone_pending)
+        if want and self.phone_server is None:
+            server = QTcpServer()
+            where = QHostAddress(os.environ["MYJOURNAL_PHONE_HOST"]) if os.environ.get("MYJOURNAL_PHONE_HOST") \
+                else QHostAddress(QHostAddress.SpecialAddress.AnyIPv4)       # (tests: this PC only)
+            for port in range(PhoneLink.PORT, PhoneLink.PORT + 10):
+                if server.listen(where, port):
+                    break
+            if not server.isListening():
+                return
+            server.newConnection.connect(self.phone_connected)
+            self.phone_server = server
+            udp = QUdpSocket()
+            if udp.bind(where, PhoneLink.PORT,
+                        QAbstractSocket.BindFlag.ShareAddress | QAbstractSocket.BindFlag.ReuseAddressHint):
+                udp.readyRead.connect(self.phone_where)
+                self.phone_udp = udp
+        elif not want and self.phone_server is not None:
+            self.phone_server.close()
+            self.phone_server.deleteLater()
+            self.phone_server = None
+            if self.phone_udp is not None:
+                self.phone_udp.close()
+                self.phone_udp.deleteLater()
+                self.phone_udp = None
+
+    def phone_where(self):
+        """A paired phone asking where this PC is now (its address changed): say which port."""
+        while self.phone_udp is not None and self.phone_udp.hasPendingDatagrams():
+            d = self.phone_udp.receiveDatagram(512)
+            ask = bytes(d.data())
+            info = self.phone_info()
+            if ask == b"MJ? " + info["pc"].encode() and self.phone_server is not None:
+                self.phone_udp.writeDatagram(b"MJ! " + info["pc"].encode() + b" " + str(self.phone_server.serverPort()).encode(),
+                                             d.senderAddress(), d.senderPort())
+
+    def phone_connected(self):
+        while self.phone_server is not None and self.phone_server.hasPendingConnections():
+            sock = self.phone_server.nextPendingConnection()
+            sock.setParent(self.phone_server)
+            buf = bytearray()
+            QTimer.singleShot(20000, sock, sock.abort)          # (a phone that goes quiet)
+
+            def readable(sock=sock, buf=buf):
+                buf += bytes(sock.readAll())
+                if len(buf) >= 4:
+                    n = int.from_bytes(buf[:4], "big")
+                    if n > 16 * 1024 * 1024:
+                        sock.abort()
+                    elif len(buf) >= 4 + n:
+                        sock.readyRead.disconnect()
+                        try:
+                            msg = json.loads(bytes(buf[4:4 + n]).decode("utf-8"))
+                        except ValueError:
+                            msg = {}
+                        QTimer.singleShot(0, lambda: self.phone_answer(sock, msg))
+            sock.readyRead.connect(readable)
+            sock.disconnected.connect(sock.deleteLater)
+            if sock.bytesAvailable():
+                readable()
+
+    def phone_answer(self, sock, msg):
+        reply = None
+        try:
+            phone = msg.get("phone") if isinstance(msg, dict) else None
+            ph = next((x for x in self.phone_list() if x.get("id") == phone), None)
+            pend = self.phone_pending if self.phone_pending and self.phone_pending["id"] == phone else None
+            secret = base64.b64decode(ph["key"]) if ph else pend["key"] if pend else None
+            if secret is None:
+                reply = {"phone": phone, "unknown": True}           # (forgotten, or never paired)
+            else:
+                req = PhoneLink.open(secret, phone, "ask", msg)
+                late = abs(time.time() * 1000 - float(req.get("t") or 0)) > 10 * 60 * 1000
+                if late or req.get("n") in self.phone_heard:
+                    out = {"ok": False, "why": "stale"}
+                else:
+                    self.phone_heard = (self.phone_heard + [req.get("n")])[-500:]
+                    out = self.phone_handle(phone, req, pend)
+                out["n"] = req.get("n")
+                import socket
+                out["pc_name"] = socket.gethostname()
+                out["theme"] = self.T.key                           # (so the phone wears the same theme)
+                reply = PhoneLink.seal(secret, phone, "answer", out)
+        except (BadPassword, ValueError, KeyError, TypeError, AttributeError, zlib.error):
+            reply = None
+        except Exception:
+            reply = None
+        try:
+            if reply is not None and sock.state() == QAbstractSocket.SocketState.ConnectedState:
+                data = json.dumps(reply).encode("utf-8")
+                sock.write(len(data).to_bytes(4, "big") + data)
+                sock.flush()
+            sock.disconnectFromHost()
+        except RuntimeError:
+            pass
+
+    def phone_handle(self, phone, req, pend):
+        op = req.get("op")
+        if op == "hello":
+            info = self.phone_info()
+            name = str(req.get("name") or "a phone")[:60]
+            if pend:
+                info["list"] = [x for x in info["list"] if x.get("id") != phone] + [
+                    {"id": phone, "name": name, "key": base64.b64encode(pend["key"]).decode(),
+                     "paired": dt.date.today().isoformat()}]
+                self.settings["phones"] = info
+                self.phone_pending = None
+                self.schedule_save()
+                box = pend.get("box")
+                if box is not None:
+                    QTimer.singleShot(0, lambda: box.paired(name))
+            return {"ok": True, "passwords": bool(self.store.vault)}
+        if op == "sync":
+            if pend:
+                return {"ok": False, "why": "unknown"}
+            out = self.phone_sync(req)
+            if out.get("ok"):
+                info = self.phone_info()
+                for x in info["list"]:
+                    if x.get("id") == phone:
+                        x["synced"] = login_stamp()
+                        x["name"] = str(req.get("name") or x.get("name") or "a phone")[:60]
+                self.settings["phones"] = info
+                self.schedule_save()
+                if self.book.mode == "settings":
+                    self.book.left.update()
+                    self.book.right.update()
+            return out
+        return {"ok": False, "why": "op"}
+
+    def phone_sync(self, req):
+        """A phone's logins and this PC's, put together: kept here, and sent back for the phone to keep."""
+        st = self.store
+        if not st.vault:
+            return {"ok": False, "why": "none"}                 # Passwords aren't set up yet
+        raw = base64.b64decode(st.vault)
+        head = Vault.backup_info(raw)
+        key = self.vault["key"] if self.vault is not None else base64.b64decode(st.vault_key) if st.vault_key else None
+        if key is None:
+            return {"ok": False, "why": "open"}                 # (an older journal: open Passwords once first)
+        try:
+            mine = self.vault["entries"] if self.vault is not None else Vault.open_with_key(raw, key)
+        except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+            return {"ok": False, "why": "open"}
+        theirs = []
+        if req.get("vault"):
+            try:
+                theirs = Vault.open_with_key(base64.b64decode(req["vault"]), key)
+            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
+                # sealed with your journal's old password: the phone asks for the new one, then tries again
+                return {"ok": False, "why": "password", "vault": st.vault}
+            if not isinstance(theirs, list):
+                theirs = []
+        gone = merge_gone(st.vault_gone, req.get("gone") if isinstance(req.get("gone"), dict) else {})
+        merged = merge_logins(mine, theirs, gone)
+        canon = lambda es: json.dumps(sorted(es, key=lambda e: e["id"]), sort_keys=True, ensure_ascii=False)
+        if canon(merged) != canon(mine) or gone != st.vault_gone:
+            st.vault_gone = gone
+            self.phone_take(merged, key, head)
+        return {"ok": True, "vault": st.vault, "gone": st.vault_gone}
+
+    def phone_take(self, merged, key, head):
+        """Keep what came from the phone: in the open Passwords if they're open (the same logins, changed in
+        place), else sealed straight into the journal."""
+        if self.vault is not None:
+            entries = self.vault["entries"]
+            new = {e["id"]: e for e in merged}
+            keep = []
+            for e in entries:
+                n = new.pop(e["id"], None)
+                if n is None:
+                    continue                                    # deleted on the phone
+                if n is not e:
+                    e.clear()
+                    e.update(n)
+                keep.append(e)
+            keep += list(new.values())
+            entries[:] = keep
+            if self.book.vault_sel and not any(e["id"] == self.book.vault_sel for e in entries):
+                self.book.vault_sel = None
+            self.vault_save()
+            if self.book.mode == "passwords":
+                left = self.book.left.content
+                if isinstance(left, PasswordListContent):
+                    left.rebuild()
+                self.book.left.update()
+                right = self.book.right.content
+                if not (isinstance(right, PasswordDetailContent) and right.dirty()):
+                    self.book.right.set_content(self.book.content_for(self.book.right))
+        else:
+            self.store.vault = base64.b64encode(Vault.seal(merged, key, base64.b64decode(head["salt"]))).decode()
+            self.store.vault_sites = sorted({Autofill.tag(Autofill.base(h)) for e in merged for h in Autofill.login_hosts(e)})
+            self.schedule_save()
+
+    def pair_phone(self):
+        if self.asking or QApplication.activeModalWidget():
+            return
+        if QTcpServer is None:
+            return
+        info = self.phone_info()
+        if not self.settings.get("phones"):
+            self.settings["phones"] = info
+            self.schedule_save()
+        self.phone_pending = {"id": secrets.token_hex(8), "key": secrets.token_bytes(32), "box": None}
+        self.phone_listen()
+        if self.phone_server is None:
+            self.phone_pending = None
+            ConfirmBox.tell(self, self.book, "Can't pair a phone", "Something else on this PC is using the "
+                            "network port My Journal needs. Try again after restarting your PC.")
+            return
+        text = PhoneLink.pair_text(info["pc"], self.phone_pending["id"], self.phone_pending["key"],
+                                   self.phone_server.serverPort(), PhoneLink.addresses())
+        box = PairBox(self, self.book, text)
+        self.phone_pending["box"] = box
+        self.asking = True
+        try:
+            box.exec()
+        finally:
+            self.asking = False
+            self.phone_pending = None
+            self.phone_listen()
+        if box.paired_name:
+            ConfirmBox.tell(self, self.book, "Phone paired", f"{box.paired_name} keeps a copy of your logins now, "
+                            "and it and this journal keep each other up to date whenever it's on the same Wi-Fi "
+                            "as this PC (with My Journal running).")
+        if self.book.mode == "settings":
+            self.book.render_spread()
+
+    def forget_phone(self):
+        phones = self.phone_list()
+        if not phones or self.asking or QApplication.activeModalWidget():
+            return
+        if len(phones) == 1:
+            ph = phones[0]
+            if not ConfirmBox.ask(self, self.book, "Forget this phone?", f"{ph.get('name') or 'Your phone'} won't be "
+                                  "kept up to date any more, and can't change your logins here. (It keeps the copy "
+                                  "it has: remove the app there to delete it.)", yes="Forget it", no="Keep it"):
+                return
+        else:
+            box = ChoiceBox(self, self.book, "Forget which phone?", "It won't be kept up to date any more.",
+                            [(ph["id"], ph.get("name") or "a phone") for ph in phones], "Cancel")
+            box.exec()
+            ph = next((p for p in phones if p["id"] == box.choice), None)
+            if ph is None:
+                return
+        info = self.phone_info()
+        info["list"] = [x for x in info["list"] if x.get("id") != ph.get("id")]
+        self.settings["phones"] = info
+        self.schedule_save()
+        self.phone_listen()
+        if self.book.mode == "settings":
+            self.book.render_spread()
 
     # -- filling logins in the browser
     AUTOFILL_RELOCK_MS = 5 * 60 * 1000
@@ -9781,6 +10406,7 @@ class App:
             e["user"] = user
         e["password"] = password
         e["changed"] = dt.date.today().isoformat()
+        e["edited"] = login_stamp()
         self.vault_save()
         self.save_now()
         if self.book.mode == "passwords":
