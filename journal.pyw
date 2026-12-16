@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.12"
+APP_VERSION = "1.2.13"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -3933,7 +3933,23 @@ class PasswordListContent(Content):
             p.drawText(QPointF(pg.x0, pg.baseline(self.LIST_K) - self.scroll),
                        "no matches" if self.book.vault_search.strip() else "nothing saved yet")
         grouped = any(row[0] == "group" for row in self.rows)
-        indent = 18 if grouped else 0
+        head_in = 18 if grouped else 0                       # a group's name, after its arrow
+        indent = 40 if grouped else 0                        # ...and its logins, further in under it
+        if grouped:                                          # a faint line down from each open group's arrow
+            p.setPen(QPen(qc(T.pencil, 110), 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            start = last = None
+            for i, row in enumerate(self.rows + [("group", None, "", 0)]):
+                if row[0] == "group":
+                    if start is not None and last is not None:
+                        x = pg.x0 + 5
+                        p.drawLine(QPointF(x, pg.baseline(start) - self.scroll + 2),
+                                   QPointF(x, pg.baseline(last) - self.scroll - 7))
+                        for k in range(start + 1, last + 1):  # and a little tick to each login
+                            y = pg.baseline(k) - self.scroll - 7
+                            p.drawLine(QPointF(x, y), QPointF(x + 14, y))
+                    start, last = self.LIST_K + i, None
+                else:
+                    last = self.LIST_K + i
         d = getattr(self, "drag", None)
         dragging = bool(d and d.get("on"))
         if dragging and d.get("target") is not None:         # the group it'll go into
@@ -3966,10 +3982,10 @@ class PasswordListContent(Content):
                 p.setFont(f.hand)
                 p.setPen(T.ink if key else T.pencil)
                 label = fm.elidedText(name, Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - 70)
-                p.drawText(QPointF(pg.x0 + indent, y), label)
+                p.drawText(QPointF(pg.x0 + head_in, y), label)
                 p.setFont(f.hand_small)
                 p.setPen(T.pencil)
-                p.drawText(QPointF(pg.x0 + indent + fm.horizontalAdvance(label) + 10, y), str(count))
+                p.drawText(QPointF(pg.x0 + head_in + fm.horizontalAdvance(label) + 10, y), str(count))
                 continue
             e = row[1]
             if e["id"] == sel or self.hover == ("login", e["id"]):
@@ -4004,27 +4020,35 @@ class PasswordListContent(Content):
 
 
 class PasswordDetailContent(Content):
-    """The right page of Passwords: the chosen login, ready to edit."""
-    FIELDS = (("site", "name", "e.g. gmail"), ("user", "username", "name or email"),
+    """The right page of Passwords: the chosen login, ready to edit. What you change is kept aside (in
+    book.vault_draft, so it lasts while the page is redrawn) until **save changes**; **undo changes** drops it."""
+    FIELDS = (("site", "title", "e.g. gmail"), ("user", "username", "name or email"),
               ("password", "password", ""), ("url", "website", "https://…"), ("group", "group", "e.g. Work, Shopping"))
     ROWS = {"site": 0, "user": 1, "password": 2, "url": 4, "group": 5}
     LABEL_W = 92
     NOTES_K = 7
 
+    KEYS = ("site", "user", "password", "url", "group", "notes")
+    SAVE_K = 14
+
     def setup(self):
         app, pg = self.app, self.page
-        self.login = app.selected_login()
+        self.login = app.editing_login()
         self.edits = {}
+        self.saver = None
         if not self.login:
             return
         fm = QFontMetricsF(self.f.hand)
+        draft = self.draft()
+        val = lambda key: draft.get(key, self.login.get(key, "")) if draft else self.login.get(key, "")
         for key, _, hint in self.FIELDS:
             font = None
             if key == "password":                    # every character plain: l, 1 and I look different
                 font = QFont("Consolas") if "Consolas" in QFontDatabase.families() else \
                     QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
                 font.setPointSizeF(15 * .82)
-            ed = PaperLineEdit(pg, app, self.login.get(key, ""), hint, font=font)
+            ed = PaperLineEdit(pg, app, val(key), hint, font=font)
+            ed.returnPressed.connect(self.save)                  # Enter saves, as well as **save changes**
             if key == "password" and not self.book.vault_show:
                 ed.setEchoMode(QLineEdit.EchoMode.Password)
             if key == "group":
@@ -4036,11 +4060,110 @@ class PasswordDetailContent(Content):
             ed.show()
             self.widgets.append(ed)
             self.edits[key] = ed
-        notes = LinedTextEdit(pg, self.login.get("notes", ""), lambda text: self.changed("notes", text), "notes…")
+        notes = LinedTextEdit(pg, val("notes"), lambda text: self.changed("notes", text), "notes…")
         notes.setGeometry(0, int(pg.row_top(self.NOTES_K)), pg.w, int(pg.row_top(self.NOTES_K + 6) - pg.row_top(self.NOTES_K)))
         notes.show()
         self.widgets.append(notes)
         self.edits["notes"] = notes
+        self.saver = QShortcut(QKeySequence.StandardKey.Save, pg)       # Ctrl+S
+        self.saver.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.saver.activated.connect(self.save)
+
+    def teardown(self):
+        super().teardown()
+        if self.saver is not None:
+            self.saver.setEnabled(False)
+            self.saver.deleteLater()
+            self.saver = None
+
+    # -- changes, kept aside until they're saved
+    def draft(self):
+        d = self.book.vault_draft
+        return d["values"] if d and self.login and d["id"] == self.login["id"] else None
+
+    def is_new(self):
+        return bool(self.login) and self.app.vault is not None and self.login not in self.app.vault["entries"]
+
+    def value(self, key):
+        d = self.draft()
+        return d[key] if d and key in d else self.login.get(key, "")
+
+    @staticmethod
+    def same(key, a, b):
+        if key in ("group", "site", "user", "url"):
+            return (a or "").strip() == (b or "").strip()
+        return (a or "") == (b or "")
+
+    def dirty(self):
+        if not self.login:
+            return False
+        if self.is_new():
+            return True                                      # a new login isn't kept until it's saved
+        d = self.draft() or {}
+        return any(not self.same(k, v, self.login.get(k, "")) for k, v in d.items())
+
+    def changed(self, key, text):
+        if not self.login:
+            return
+        d = self.book.vault_draft
+        if not d or d["id"] != self.login["id"]:
+            d = self.book.vault_draft = {"id": self.login["id"], "values": {}}
+        d["values"][key] = text
+        if not self.dirty():
+            self.book.vault_draft = None                     # changed back to how it was
+        self.page.update()
+
+    def save(self):
+        """Keep what's changed (a new login joins the list)."""
+        if not self.login or self.app.vault is None:
+            return
+        new = self.is_new()
+        if not self.dirty():
+            return
+        d = self.draft() or {}
+        for key in self.KEYS:
+            if key not in d:
+                continue
+            text = d[key]
+            if key in ("site", "user", "url"):
+                text = text.strip()
+            if key == "group":
+                text = text.strip()
+                if not text:
+                    self.login.pop("group", None)
+                    continue
+            self.login[key] = text
+        self.login["changed"] = dt.date.today().isoformat()
+        if new:
+            self.app.vault["entries"].append(self.login)
+            self.book.vault_new = None
+        self.book.vault_draft = None
+        self.app.vault_save()
+        left = self.book.left.content
+        if isinstance(left, PasswordListContent):
+            left.rebuild()
+            self.book.left.update()
+        self.page.update()
+        r = self.save_rect()
+        QToolTip.showText(self.page.mapToGlobal(r.bottomLeft().toPoint() if r else QPoint(0, 0)), "Saved", self.page)
+
+    def undo(self):
+        """Put it back as it was saved (a new login, not added after all)."""
+        self.book.vault_draft = None
+        if self.is_new():
+            self.book.vault_new = None
+            self.book.vault_sel = None
+        self.book.render_spread()
+
+    def save_rect(self):
+        """The **save changes** button, at the foot of the page (while there's something to save)."""
+        if not self.dirty():
+            return None
+        pg = self.page
+        fm = QFontMetricsF(self.f.hand)
+        w = fm.horizontalAdvance("save changes") + 30
+        y = pg.baseline(self.SAVE_K)
+        return QRectF(pg.x1 - w, y - fm.ascent() - 6, w, fm.height() + 10)
 
     def offer_groups(self, ed):
         """Typing in "group" offers the groups you already have, in a list drawn like the page."""
@@ -4059,24 +4182,6 @@ class PasswordDetailContent(Content):
             f" QListView::item:selected {{ background: {T.select.name()}; color: {T.ink.name()}; }}")
         ed.setCompleter(comp)
 
-    def changed(self, key, text):
-        if key == "group":
-            text = text.strip()
-            if not text:
-                self.login.pop("group", None)
-            elif self.login.get("group") == text:
-                return
-        if key != "group" or text:
-            self.login[key] = text
-        self.login["changed"] = dt.date.today().isoformat()
-        self.app.vault_save()
-        if key in ("site", "user", "group"):
-            left = self.book.left.content
-            if isinstance(left, PasswordListContent):
-                left.rebuild()
-                self.book.left.update()
-        self.page.update()
-
     def focus(self):
         if "site" in self.edits:
             self.edits["site"].setFocus()
@@ -4084,7 +4189,7 @@ class PasswordDetailContent(Content):
     def blank_lines(self):
         """What the page says when no login's chosen, wrapped to the page."""
         text = ("Choose a login on the left, or add one." if self.app.vault is not None else
-                "Each login keeps a name, a username, a password and notes. Copying a password puts it "
+                "Each login keeps a title, a username, a password and notes. Copying a password puts it "
                 "on the clipboard for 30 seconds, then it's cleared, and it's kept out of "
                 + ("Windows' clipboard history." if IS_WIN else "clipboard history."))
         return wrap_text(QFontMetricsF(self.f.hand_small), text, self.page.x1 - self.page.x0)
@@ -4098,20 +4203,31 @@ class PasswordDetailContent(Content):
         fm = QFontMetricsF(self.f.hand)
         out, x = [], pg.x0 + self.LABEL_W
         for text, key, action in ((("hide" if self.book.vault_show else "show"), "show", app.toggle_show_password),
-                                  ("copy", "copy_pw", lambda: app.copy_secret(self.login.get("password", ""), "Password")),
+                                  ("copy", "copy_pw", lambda: app.copy_secret(self.value("password"), "Password")),
                                   ("make a strong one", "gen", app.generate_for_login)):
             out.append((3, x, text, key, action))
             x += fm.horizontalAdvance(text) + 26
         out.append((1, pg.x1 - fm.horizontalAdvance("copy"), "copy", "copy_user",
-                    lambda: app.copy_secret(self.login.get("user", ""), "Username")))
-        out.append((14, pg.x0, "delete this login", "delete", lambda: app.delete_login(self.login)))
+                    lambda: app.copy_secret(self.value("user"), "Username")))
+        sr = self.save_rect()
+        if self.is_new():
+            out.append((self.SAVE_K, pg.x0, "don't add it", "undo", self.undo))
+        else:
+            out.append((self.SAVE_K, pg.x0, "delete this login", "delete", lambda: app.delete_login(self.login)))
+            if sr:
+                text = "undo changes"
+                out.append((self.SAVE_K, sr.left() - fm.horizontalAdvance(text) - 22, text, "undo", self.undo))
         return out
 
     def items(self):
         pg = self.page
         fm = QFontMetricsF(self.f.hand)
-        return [(QRectF(x, pg.baseline(k) - fm.ascent(), fm.horizontalAdvance(text), fm.height()), ("link", key), action)
-                for k, x, text, key, action in self.links()]
+        out = [(QRectF(x, pg.baseline(k) - fm.ascent(), fm.horizontalAdvance(text), fm.height()), ("link", key), action)
+               for k, x, text, key, action in self.links()]
+        sr = self.save_rect()
+        if sr:
+            out.append((sr, ("save", None), self.save))
+        return out
 
     def paint(self, p):
         pg, T, f = self.page, self.T, self.f
@@ -4128,13 +4244,17 @@ class PasswordDetailContent(Content):
                 p.setPen(shade(T.red, .75) if self.hover == ("link", key) else T.red)
                 p.drawText(QPointF(x, pg.baseline(k)), text)
             return
-        site = (self.login.get("site") or "").strip()
+        site = (self.value("site") or "").strip()
         changed = self.login.get("changed")
         try:
             d = dt.date.fromisoformat(changed)
             sub = f"changed {d:%B} {d.day}, {d.year}"
         except (TypeError, ValueError):
             sub = "a new login"
+        if self.is_new():
+            sub = "a new login, not saved yet"
+        elif self.dirty():
+            sub = "changes not saved yet"
         pg.paint_header(p, site or "New login", sub)
         pg.draw_rules(p)
         p.setFont(f.hand_small)
@@ -4147,6 +4267,15 @@ class PasswordDetailContent(Content):
             hot = self.hover == ("link", key)
             p.setPen(shade(T.red, .75) if hot else T.red)
             p.drawText(QPointF(x, pg.baseline(k)), text)
+        sr = self.save_rect()
+        if sr:                                          # a button, in the theme's red ink, like the boxes' Yes
+            hot = self.hover == ("save", None)
+            rad = 8 if T.cafe else 4
+            p.setPen(QPen(shade(T.red, .7), 1))
+            p.setBrush(shade(T.red, .88) if hot else T.red)
+            p.drawRoundedRect(sr, rad, rad)
+            p.setPen(QColor(T.paper_light))
+            p.drawText(sr, CENTER, "save changes")
 
 
 def paint_switch(p, T, r, v):
@@ -4869,6 +4998,8 @@ class BookWindow(QWidget):
         self.vault_closed = set()   # ...and the groups folded away
         self.vault_sel = None
         self.vault_show = False
+        self.vault_draft = None     # ...changes to the chosen login, not saved yet: {"id", "values"}
+        self.vault_new = None       # ...and a new login, before it's saved
         self.hover = None
         self.start = app.journal_start()
         self.spread = 0
@@ -5623,6 +5754,8 @@ class BookWindow(QWidget):
     def flip(self, direction, change=None, after=None, duration=850):
         if self.flipping:
             return
+        if self.mode == "passwords" and not self.app.login_leave_ok():
+            return                                      # (changes to a login: saved, dropped, or staying put)
         if change is None:
             if direction < 0 and self.spread <= self.base():
                 return                                  # already at the front of the book
@@ -8801,6 +8934,7 @@ class App:
         self.vault = None
         self.book.vault_show = False
         self.book.vault_search = ""
+        self.book.vault_draft = self.book.vault_new = None     # (changes not saved go with the lock)
         self.clear_copied()
         if self.book.mode == "passwords":
             self.book.render_spread()
@@ -8827,18 +8961,52 @@ class App:
             return None
         return next((e for e in self.vault["entries"] if e["id"] == self.book.vault_sel), None)
 
+    def editing_login(self):
+        """The login on the right-hand page: a saved one, or a new one not saved yet."""
+        if self.vault is None:
+            return None
+        new = self.book.vault_new
+        if new and new["id"] == self.book.vault_sel:
+            return new
+        return self.selected_login()
+
+    def login_leave_ok(self):
+        """Before going from a login with changes not saved: save them, drop them, or stay (False)."""
+        c = self.book.right.content
+        if self.vault is None or not isinstance(c, PasswordDetailContent) or not c.dirty():
+            return True
+        name = (c.value("site") or "").strip()
+        new = c.is_new()
+        box = ChoiceBox(self, self.book, "Save this login?" if new else "Save your changes?",
+                        (f"{name or 'This new login'} isn't saved yet." if new else
+                         f"You've changed {name or 'this login'}, and it isn't saved yet."),
+                        [("save", "Save"), ("drop", "Don't add it" if new else "Don't save")], no="Cancel")
+        box.exec()
+        if box.choice == "save":
+            c.save()
+        elif box.choice == "drop":
+            self.book.vault_draft = self.book.vault_new = None
+        else:
+            return False
+        return True
+
     def select_login(self, e):
+        if e["id"] == self.book.vault_sel:
+            return
+        if not self.login_leave_ok():
+            return
         self.book.vault_sel = e["id"]
         self.book.vault_show = False
-        self.book.right.set_content(self.book.content_for(self.book.right))
+        self.book.vault_draft = self.book.vault_new = None
+        self.book.right.set_content(self.book.content_for(self.book.right))   # (the list keeps its scroll)
         self.book.left.update()
 
     def add_login(self):
-        e = {"id": new_id(), "site": "", "user": "", "password": self.login_password(), "url": "", "notes": "",
-             "changed": dt.date.today().isoformat()}
-        self.vault["entries"].append(e)
+        if not self.login_leave_ok():
+            return
+        e = {"id": new_id(), "site": "", "user": "", "password": self.login_password(), "url": "", "notes": ""}
+        self.book.vault_new, self.book.vault_draft = e, None      # (on the list once it's saved)
         self.book.vault_sel, self.book.vault_search, self.book.vault_show = e["id"], "", False
-        self.vault_save()
         self.book.render_spread()
         self.book.right.content.focus()
 
@@ -8893,7 +9061,7 @@ class App:
                               yes="Delete", no="Keep it"):
             return
         self.vault["entries"].remove(e)
-        self.book.vault_sel = None
+        self.book.vault_sel = self.book.vault_draft = None
         self.vault_save()
         self.book.render_spread()
 

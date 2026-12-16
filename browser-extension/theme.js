@@ -84,10 +84,13 @@
       .mj.cafe .paper::before { content: ""; position: absolute; inset: 6px; border: 1.1px dashed ${rgba(T.border, .6)};
         border-radius: 3px; pointer-events: none; }
 
-      /* the card on a web page: in the middle, with a little pop */
-      .card { position: fixed; top: 50%; left: 50%; width: 370px; max-width: calc(100vw - 40px); z-index: 2147483647;
-        transform: translate(-50%, -50%); animation: mj-pop .16s cubic-bezier(.2, .9, .3, 1.2); }
-      @keyframes mj-pop { from { opacity: 0; transform: translate(-50%, -50%) scale(.94); } }
+      /* the card on a web page: a toast at the top right, sliding in from the edge (and back out) */
+      .card { position: fixed; top: 24px; right: 20px; width: 370px; max-width: calc(100vw - 40px); z-index: 2147483647;
+        animation: mj-in .34s cubic-bezier(.2, .85, .25, 1); transition: transform .26s ease-in, opacity .26s ease-in; }
+      .card.now { animation: none; }
+      .card.out { transform: translateX(calc(100% + 40px)); opacity: 0; }
+      @keyframes mj-in { from { opacity: 0; transform: translateX(calc(100% + 40px)); } }
+      @media (prefers-reduced-motion: reduce) { .card { animation: none; transition: none; } }
       .card.classic .paper, .card.cafe .paper { box-shadow: 0 10px 28px rgba(0, 0, 0, .3), 0 2px 6px rgba(0, 0, 0, .18); }
       .card.rustic { filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .35)); }
       .card.rustic .paper { clip-path: ${tornEdge()}; padding-top: 30px; }

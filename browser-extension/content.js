@@ -64,10 +64,14 @@
     }
   });
 
-  // ---- the card: in the middle of the page, on the journal's own note paper, closed off from the page
-  function closeCard() {
-    if (card) card.host.remove();
+  // ---- the card: a toast at the top right of the page, on the journal's own note paper, closed off from the page
+  function closeCard(slide = true) {
+    if (!card) return;
+    const { host, box } = card;
     card = null;
+    if (!slide || matchMedia("(prefers-reduced-motion: reduce)").matches) return host.remove();
+    box.classList.add("out");                   // slides back out to the edge, then it's gone
+    setTimeout(() => host.remove(), 300);
   }
 
   function el(tag, cls, text) {
@@ -90,13 +94,14 @@
   }
 
   function showCard(title, build) {
-    closeCard();
+    const had = !!card;                         // one card taking another's place: no second slide-in
+    closeCard(false);
     const host = document.createElement("my-journal-autofill");
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
     style.textContent = ":host { all: initial; }\n" + MyJournalTheme.css(theme);
     const kind = (theme && theme.kind) || "classic";
-    const box = el("div", `card mj ${kind}`);
+    const box = el("div", `card mj ${kind}${had ? " now" : ""}`);
     const paper = el("div", "paper");
     paper.append(button("x", "×", () => { dismissed = true; closeCard(); }));
     paper.append(el("div", "title", title));
