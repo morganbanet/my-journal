@@ -43,7 +43,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.2.13"
+APP_VERSION = "1.2.14"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -3934,22 +3934,7 @@ class PasswordListContent(Content):
                        "no matches" if self.book.vault_search.strip() else "nothing saved yet")
         grouped = any(row[0] == "group" for row in self.rows)
         head_in = 18 if grouped else 0                       # a group's name, after its arrow
-        indent = 40 if grouped else 0                        # ...and its logins, further in under it
-        if grouped:                                          # a faint line down from each open group's arrow
-            p.setPen(QPen(qc(T.pencil, 110), 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            start = last = None
-            for i, row in enumerate(self.rows + [("group", None, "", 0)]):
-                if row[0] == "group":
-                    if start is not None and last is not None:
-                        x = pg.x0 + 5
-                        p.drawLine(QPointF(x, pg.baseline(start) - self.scroll + 2),
-                                   QPointF(x, pg.baseline(last) - self.scroll - 7))
-                        for k in range(start + 1, last + 1):  # and a little tick to each login
-                            y = pg.baseline(k) - self.scroll - 7
-                            p.drawLine(QPointF(x, y), QPointF(x + 14, y))
-                    start, last = self.LIST_K + i, None
-                else:
-                    last = self.LIST_K + i
+        indent = 34 if grouped else 0                        # ...and its logins, a little further in
         d = getattr(self, "drag", None)
         dragging = bool(d and d.get("on"))
         if dragging and d.get("target") is not None:         # the group it'll go into
