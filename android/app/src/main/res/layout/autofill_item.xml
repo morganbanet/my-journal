@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:background="#fbf6e9"
+    android:background="@color/fill_paper"
     android:paddingStart="16dp"
     android:paddingEnd="16dp"
     android:paddingTop="10dp"
@@ -14,12 +14,12 @@
         android:layout_height="wrap_content"
         android:textSize="18sp"
         android:fontFamily="@font/patrick_hand"
-        android:textColor="#25306a" />
+        android:textColor="@color/fill_ink" />
     <TextView
         android:id="@+id/sub"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:textSize="14sp"
         android:fontFamily="@font/patrick_hand"
-        android:textColor="#8c8270" />
+        android:textColor="@color/fill_pencil" />
 </LinearLayout>

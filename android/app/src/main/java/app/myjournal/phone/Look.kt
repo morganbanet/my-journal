@@ -26,12 +26,13 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.random.Random
 
-/** One of the journal's themes: its colours, as on your PC. */
-class Palette(val key: String, val name: String, val blurb: String,
+/** One of the journal's themes: its colours, as on your PC (or its dark pages). */
+data class Palette(val key: String, val name: String, val blurb: String,
               val leather: Int, val leatherDark: Int, val leatherLight: Int, val stitch: Int,
               val paper: Int, val paperLight: Int, val paperShade: Int, val aged: Int,
               val rule: Int, val margin: Int, val ink: Int, val pencil: Int, val faint: Int, val red: Int,
-              val select: Int, val tabs: List<Int>, val torn: Boolean = false, val cafe: Boolean = false)
+              val select: Int, val tabs: List<Int>, val torn: Boolean = false, val cafe: Boolean = false,
+              val dark: Boolean = false)
 
 object Look {
     private fun c(s: String) = Color.parseColor(s)
@@ -54,8 +55,29 @@ object Look {
 
     fun theme(key: String?) = THEMES.firstOrNull { it.key == key } ?: THEMES[0]
 
+    /** Each theme's dark pages: matte black, cover and paper, written on in soft white; the theme keeps its own
+     *  touches (Rustic's torn edges, the Café's tape, and each one's coloured ink and stitching). */
+    fun dark(t: Palette): Palette {
+        val red = when (t.key) { "rustic" -> c("#d07a5e"); "cafe" -> c("#dc8b70"); else -> c("#e0707a") }
+        return t.copy(leather = c("#121212"), leatherDark = c("#080808"), leatherLight = c("#1b1b1b"),
+            stitch = shade(t.stitch, .7f),
+            paper = c("#181818"), paperLight = c("#202020"), paperShade = c("#0b0b0b"), aged = c("#000000"),
+            rule = c("#2b2b2b"), margin = withAlpha(red, 90), ink = c("#e8e6e3"), pencil = c("#8e8b87"), faint = c("#55524f"),
+            red = red, select = c("#34312c"), tabs = t.tabs.map { shade(it, .75f) }, dark = true)
+    }
+
+    /** Whether the pages are dark: "on", "off", or (unset) as your phone is. */
+    fun isDark(ctx: Context, choice: String) = when (choice) {
+        "on" -> true
+        "off" -> false
+        else -> (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
     var p: Palette = THEMES[0]
         private set
+    var ruled = true              // the page's ruled lines
+    var marginLine = true         // ...and the red line down its margin
     lateinit var hand: Typeface
     lateinit var script: Typeface
     lateinit var serif: Typeface
@@ -70,7 +92,11 @@ object Look {
             ready = true
         }
         val s = Store(ctx)
-        p = theme(s.state().optString("theme").ifEmpty { null } ?: s.paired()?.theme)
+        val st = s.state()
+        val t = theme(st.optString("theme").ifEmpty { null } ?: s.paired()?.theme)
+        p = if (isDark(ctx, st.optString("dark"))) dark(t) else t
+        ruled = st.optBoolean("ruled", true)
+        marginLine = st.optBoolean("margin", true)
     }
 
     fun dp(ctx: Context, v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics)
@@ -123,7 +149,7 @@ object Look {
     /** A flat button: red for the main thing, outlined ink for the rest (a shade darker while held). */
     fun button(ctx: Context, s: String, main: Boolean = true, onTap: () -> Unit) = TextView(ctx).apply {
         text = s; textSize = 19f; typeface = hand; gravity = Gravity.CENTER; includeFontPadding = false
-        setTextColor(if (main) p.paperLight else p.ink)
+        setTextColor(if (main) (if (p.dark) c("#fff6ea") else p.paperLight) else p.ink)
         val r = dp(ctx, if (p.cafe) 9f else 5f)
         val bg = GradientDrawable().apply {
             cornerRadius = r
@@ -258,10 +284,12 @@ class Sheet(ctx: Context) : ViewGroup(ctx) {
         paint.strokeWidth = Look.dp(context, 1f)
         paint.color = p.rule
         var y = rulesTop + L
-        while (y < height - L / 3) { c.drawLine(0f, y.toFloat(), width.toFloat(), y.toFloat(), paint); y += L }
-        paint.color = Look.withAlpha(p.margin, 210)
-        val mx = paddingLeft - Look.dp(context, 12f)
-        c.drawLine(mx, 0f, mx, height.toFloat(), paint)
+        if (Look.ruled) while (y < height - L / 3) { c.drawLine(0f, y.toFloat(), width.toFloat(), y.toFloat(), paint); y += L }
+        if (Look.marginLine) {
+            paint.color = Look.withAlpha(p.margin, 210)
+            val mx = paddingLeft - Look.dp(context, 12f)
+            c.drawLine(mx, 0f, mx, height.toFloat(), paint)
+        }
     }
 
     override fun generateDefaultLayoutParams() = LP()
@@ -305,7 +333,7 @@ class PageBackground(private val ctx: Context) : android.graphics.drawable.Drawa
         // a little age at the page's edges
         paint.color = Color.BLACK
         paint.shader = RadialGradient(r.centerX(), r.centerY(), max(r.width(), r.height()) * .72f,
-            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Look.withAlpha(p.aged, if (p.torn) 120 else 50)),
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Look.withAlpha(p.aged, if (p.dark) 90 else if (p.torn) 120 else 50)),
             floatArrayOf(0f, .6f, 1f), Shader.TileMode.CLAMP)
         if (p.torn) c.drawPath(tornPath(r), paint) else c.drawRoundRect(r, round, round, paint)
         paint.shader = null

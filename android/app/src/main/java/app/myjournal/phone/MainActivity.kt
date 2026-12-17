@@ -484,5 +484,33 @@ class MainActivity : PageActivity() {
         }
         option("As on ${pcName()}", Look.theme(pc).name, chosen.isEmpty(), "")
         for (t in Look.THEMES) option(t.name, t.blurb, chosen == t.key, t.key)
+        // dark pages: as your phone is (its dark theme), always, or never
+        val dark = store.state().optString("dark")
+        add(Look.text(this, "Dark pages"), skip = 1)
+        fun darkOption(name: String, blurb: String, value: String) {
+            val row = Look.row(this, Look.text(this, name, Look.BIG, Look.p.ink), Look.wide(Look.one(this, blurb, Look.SMALL, Look.p.pencil)), gap = 14)
+            add(Look.tappable(this, row) {
+                store.setState { it.put("dark", value) }; Look.init(this); root.invalidate(); showThemes()
+            }.apply {
+                if (dark == value) background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Look.withAlpha(Look.p.select, 170)); cornerRadius = Look.dp(context, 4f)
+                }
+            }, indent = -6)
+        }
+        darkOption("As on your phone", if (Look.isDark(this, "")) "dark now" else "light now", "")
+        darkOption("Always", "light writing on dark pages", "on")
+        darkOption("Never", "cream pages, always", "off")
+        // the page's lines, as in the journal's Settings
+        add(Look.text(this, "Lines"), skip = 1)
+        fun lineSwitch(name: String, key: String) {
+            val on = store.state().optBoolean(key, true)
+            val row = Look.row(this, Look.wide(Look.text(this, name, Look.BIG, Look.p.ink)),
+                Look.text(this, if (on) "on" else "off", Look.BIG, if (on) Look.p.red else Look.p.pencil), gap = 14)
+            add(Look.tappable(this, row) {
+                store.setState { it.put(key, !on) }; Look.init(this); showThemes()
+            }, indent = -6)
+        }
+        lineSwitch("Ruled lines", "ruled")
+        lineSwitch("Margin line", "margin")
     }
 }

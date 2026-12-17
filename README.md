@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.1.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.2.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +79,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.1_amd64.deb
+sudo apt install ./my-journal_1.3.2_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -202,7 +202,7 @@ The **My Journal** app for Android keeps a copy of your logins on your phone, ke
 - **Keeping in step:** whenever your phone is on the same Wi-Fi as your PC and My Journal is running there (in the tray is fine), the two swap changes: when you open the app, after you change something in it, and every few hours in the background. A login changed on both sides keeps whichever change was made last. A login deleted on either side is deleted on both. Away from home, the phone keeps its copy, and anything you change there goes to your PC next time you're home. The bottom of the app's list says when it was last **in step**: tap it to sync now.
 - **On the phone**, the list is in the same order as on your PC: each group under its heading (tap it to fold it away), logins without one last under **no group**, with **search** and **+ add a login** at the top. Tap a login for its page, laid out as in the book: **title**, **username** (**copy**), **password** (**show**, **copy**, **make a strong one**), **website** (**open**), **group** and **notes**. Change anything there and **save changes** keeps it, here and on your PC (**undo changes** puts it back; leaving with changes not saved asks first). **delete this login** deletes it on both. A new login starts with a strong password, like on your PC. Passwords copied are cleared from the clipboard after 30 seconds.
 - **Locking:** it locks whenever you leave the app (going home, to another app, or the screen going off), and 5 minutes after you last used it. **lock** (top right) locks it straight away.
-- **Theme:** **theme** at the bottom of the list: **As on** your PC (the one your journal wears), or **Classic**, **Rustic** or **Café** for the phone alone.
+- **Theme:** **theme** at the bottom of the list: **As on** your PC (the one your journal wears), or **Classic**, **Rustic** or **Café** for the phone alone. **Dark pages** turns them matte black, with soft white writing (each theme keeping its own coloured ink, torn edges or washi tape): **As on your phone** (dark when your phone's dark theme is on), **Always** or **Never**. **Ruled lines** and **Margin line** turn the page's lines on or off.
 - **Filling in logins:** in the app, tap **turn on autofill with My Journal** and choose it as your phone's autofill service. Then tap a sign-in box on a website and your logins for that site come up above the keyboard, or **Pick a login…** for any other. If the app is locked, the first row is **My Journal: tap to open your logins**. Firefox works straight away. **Chrome** and **Brave** also need **Autofill using another service** turned on in their own **Settings › Autofill services**.
 - **Safety:** on the phone, your logins stay sealed with your journal's password, exactly as your journal seals them. The key that opens them is kept by Android's keystore behind your fingerprint or screen lock, and the logins are only in memory while they're open. Your PC and phone talk only to each other: the QR code carries a secret only the two of them know, and every message between them is sealed with it. My Journal only listens on the network while a phone is paired. Nothing goes through the internet or anyone else's servers. The app is kept out of Android's cloud backups.
 - **Forgetting a phone:** **forget a phone** under **Your phone** in Settings stops it syncing (it keeps the copy it has: uninstall the app there to remove it). If your journal's password changes, the phone asks for the new one the next time it syncs.

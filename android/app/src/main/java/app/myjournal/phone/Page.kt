@@ -69,6 +69,7 @@ abstract class PageActivity : Activity() {
     open fun back(): Boolean = false
 
     protected fun clear(): Sheet {
+        currentFocus?.let { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
         body.removeAllViews()
         body.head = 0
         scroll.scrollTo(0, 0)
