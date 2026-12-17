@@ -439,7 +439,11 @@ class MainActivity : PageActivity() {
 
     /** "make a strong one": a new password in the box, shown; kept only when you save changes. */
     private fun remake(f: TextView, shown: () -> Unit) {
-        f.text = Maker.forLogin(this, store); shown()
+        fun go() { f.text = Maker.forLogin(this, store); shown() }
+        if (f.text.isEmpty()) return go()
+        Ask.show(this, "Replace this password?",
+            "A new, strong password will replace the one saved here. Change it on the website too, or you won't be able to sign in.",
+            "Replace" to { go() }, "Cancel" to {})
     }
 
     private fun copy(text: String, secret: Boolean) {

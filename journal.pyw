@@ -47,7 +47,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -9581,6 +9581,11 @@ class App:
     def generate_for_login(self):
         ed = getattr(self.book.right.content, "edits", {}).get("password")
         if not ed:
+            return
+        if ed.text() and not ConfirmBox.ask(self, self.book, "Replace this password?",
+                                            "A new, strong password will replace the one saved here. Change it on "
+                                            "the website too, or you won't be able to sign in.",
+                                            yes="Replace", no="Cancel"):
             return
         ed.setText(self.login_password())             # (kept only when you save changes: undo changes puts it back)
         if not self.book.vault_show:
