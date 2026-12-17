@@ -473,3 +473,37 @@ object Ask {
         d.show()
     }
 }
+
+/** A little box to tick, pencilled, with a red tick in it when it's on (the password maker's choices). */
+class Tick(ctx: Context, var on: Boolean) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val d = Look.dp(ctx, 17f)
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(d.toInt(), d.toInt())
+    override fun onDraw(c: Canvas) {
+        val p = Look.p
+        paint.style = Paint.Style.FILL; paint.color = p.paperLight
+        c.drawRoundRect(RectF(1f, 1f, d - 1, d - 1), d * .15f, d * .15f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = d * .08f; paint.color = p.pencil
+        c.drawRoundRect(RectF(1f, 1f, d - 1, d - 1), d * .15f, d * .15f, paint)
+        if (on) {
+            paint.color = p.red; paint.strokeWidth = d * .14f; paint.strokeCap = Paint.Cap.ROUND
+            val path = Path(); path.moveTo(d * .22f, d * .52f); path.lineTo(d * .43f, d * .74f); path.lineTo(d * .8f, d * .26f)
+            c.drawPath(path, paint)
+        }
+    }
+    override fun getBaseline() = (d * .9f).toInt()
+}
+
+/** A small choice among a few (lower, Title, UPPER…): lit up when it's the one chosen. */
+fun chip(ctx: Context, label: String, chosen: Boolean, onTap: () -> Unit) = Look.text(ctx, label, Look.SMALL + .5f,
+    if (chosen) Look.p.ink else Look.p.pencil).apply {
+    val h = Look.dpi(ctx, 3); val w = Look.dpi(ctx, 9)
+    setPadding(w, h, w, h)
+    background = GradientDrawable().apply {
+        cornerRadius = Look.dp(ctx, 5f)
+        if (chosen) { setColor(Look.p.select); setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.ink, 90)) }
+        else setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.pencil, 90))
+    }
+    isClickable = true; isFocusable = true
+    setOnClickListener { onTap() }
+}

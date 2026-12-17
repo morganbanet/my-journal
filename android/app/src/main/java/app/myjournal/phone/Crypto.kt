@@ -239,3 +239,19 @@ object Link {
         } catch (e: Exception) { null }
     }
 }
+
+/** Which of a login's fields changed, and when ("stamps"), as the journal notes them: so when your phone and PC
+ *  both changed a login before they caught up, each field is kept as it was changed last. */
+object Logins {
+    val FIELDS = listOf("site", "user", "password", "url", "group", "notes")
+
+    /** Note the fields of e that differ from old (a copy from before), stamped now. Returns whether any did. */
+    fun stamp(e: org.json.JSONObject, old: org.json.JSONObject, now: String): Boolean {
+        val changed = FIELDS.filter { e.optString(it) != old.optString(it) }
+        if (changed.isEmpty()) return false
+        val st = e.optJSONObject("stamps") ?: org.json.JSONObject()
+        for (f in changed) st.put(f, now)
+        e.put("stamps", st).put("edited", now)
+        return true
+    }
+}

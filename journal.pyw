@@ -47,7 +47,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -633,9 +633,51 @@ def merge_gone(a, b):
     return {k: v for k, v in out.items() if v >= old}
 
 
+LOGIN_FIELDS = ("site", "user", "password", "url", "group", "notes")
+
+
+def stamp_login(e, old, now=None):
+    """Note which of a login's fields just changed (from old, a copy of them before), and when: so when your
+    phone and PC both changed it, each field is kept as it was changed last. Returns whether any did."""
+    now = now or login_stamp()
+    changed = [f for f in LOGIN_FIELDS if (e.get(f) or "") != (old.get(f) or "")]
+    if changed:
+        st = e.get("stamps") if isinstance(e.get("stamps"), dict) else {}
+        e["stamps"] = dict(st, **{f: now for f in changed})
+        e["edited"] = now
+    return bool(changed)
+
+
+def merge_login(mine, theirs):
+    """The same login changed here and on a phone, put together field by field: each field as it was changed
+    last (a password changed on the phone and the notes here: both kept). A field neither noted a change to
+    goes with the copy changed last (this PC's on a tie)."""
+    em, et = mine.get("edited") or "", theirs.get("edited") or ""
+    later = theirs if et > em else mine
+    sm = mine.get("stamps") if isinstance(mine.get("stamps"), dict) else {}
+    st = theirs.get("stamps") if isinstance(theirs.get("stamps"), dict) else {}
+    out = dict(later)
+    stamps = {}
+    for f in LOGIN_FIELDS:
+        tm, tt = str(sm.get(f) or ""), str(st.get(f) or "")
+        src = mine if tm > tt else theirs if tt > tm else later
+        if f in src:
+            out[f] = src[f]
+        else:
+            out.pop(f, None)
+        if max(tm, tt):
+            stamps[f] = max(tm, tt)
+    if stamps:
+        out["stamps"] = stamps
+    else:
+        out.pop("stamps", None)
+    out["edited"] = max(em, et)
+    return out
+
+
 def merge_logins(mine, theirs, gone):
-    """This PC's logins and a phone's together: each login as it was changed last (this PC's on a tie),
-    leaving out any deleted since."""
+    """This PC's logins and a phone's together: a login changed on both put together field by field (each field
+    as it was changed last), leaving out any deleted since."""
     out = {}
     for e in list(mine):
         out[e["id"]] = e
@@ -643,8 +685,10 @@ def merge_logins(mine, theirs, gone):
         if not isinstance(e, dict) or not isinstance(e.get("id"), str):
             continue
         cur = out.get(e["id"])
-        if cur is None or (e.get("edited") or "") > (cur.get("edited") or ""):
+        if cur is None:
             out[e["id"]] = e
+        elif e != cur:
+            out[e["id"]] = merge_login(cur, e)
     return [e for k, e in out.items() if not (k in gone and gone[k] >= (e.get("edited") or ""))]
 
 
@@ -4425,6 +4469,7 @@ class PasswordDetailContent(Content):
         if not self.dirty():
             return
         d = self.draft() or {}
+        old = {k: self.login.get(k) for k in LOGIN_FIELDS}
         for key in self.KEYS:
             if key not in d:
                 continue
@@ -4438,6 +4483,7 @@ class PasswordDetailContent(Content):
                     continue
             self.login[key] = text
         self.login["changed"] = dt.date.today().isoformat()
+        stamp_login(self.login, {} if new else old)
         self.login["edited"] = login_stamp()
         if new:
             self.app.vault["entries"].append(self.login)
@@ -9445,11 +9491,13 @@ class App:
     def set_login_group(self, e, name):
         """Put a login in a group ("" takes it out of its group)."""
         name = (name or "").strip()
+        old = {"group": e.get("group")}
         if name:
             e["group"] = name
             self.book.vault_closed.discard(name.casefold())     # open, so you see it land
         else:
             e.pop("group", None)
+        stamp_login(e, dict(e, **old))
         e["edited"] = login_stamp()
         self.vault_save()
         if self.book.vault_sel == e["id"]:
@@ -9463,10 +9511,12 @@ class App:
         """Every login in a group, moved to another name ("" ungroups them)."""
         for e in self.vault["entries"]:
             if group_key(e) == key:
+                old = dict(e)
                 if name.strip():
                     e["group"] = name.strip()
                 else:
                     e.pop("group", None)
+                stamp_login(e, old)
                 e["edited"] = login_stamp()
         self.book.vault_closed.discard(key)
         self.vault_save()
@@ -9495,12 +9545,7 @@ class App:
         ed = getattr(self.book.right.content, "edits", {}).get("password")
         if not ed:
             return
-        if ed.text() and not ConfirmBox.ask(self, self.book, "Replace this password?",
-                                            "A new, strong password will replace the one saved here. Change it on "
-                                            "the website too, or you won't be able to sign in.",
-                                            yes="Replace", no="Cancel"):
-            return
-        ed.setText(self.login_password())
+        ed.setText(self.login_password())             # (kept only when you save changes: undo changes puts it back)
         if not self.book.vault_show:
             self.toggle_show_password()
 
@@ -10378,11 +10423,15 @@ class App:
 
     def autofill_same_user(self, host, user, password=None):
         """The saved login for this site and username. Failing that, one saved without a username but
-        with this password: signing in again fills its username in, instead of making a second one."""
+        with this password: signing in again fills its username in, instead of making a second one. And a
+        sign-in with no username (a "verify it's you" page asks only for the password) is the saved login
+        with that password."""
         fits = [e for e in self.vault["entries"] if Autofill.fits(e, host)]
         same = next((e for e in fits if (e.get("user") or "").strip().casefold() == user.strip().casefold()), None)
         if same is None and user.strip() and password:
             same = next((e for e in fits if not (e.get("user") or "").strip() and e.get("password") == password), None)
+        if same is None and not user.strip() and password:
+            same = next((e for e in fits if e.get("password") == password), None)
         return same
 
     def autofill_saving(self, kind, url, host, user, password, names=()):
@@ -10422,10 +10471,12 @@ class App:
             self.vault["entries"].append(e)
         elif e.get("password") == password and (e.get("user") or "").strip():
             return {"saved": True, "updated": False}
+        old = {} if not updated else dict(e)
         if user.strip() and not (e.get("user") or "").strip():
             e["user"] = user
         e["password"] = password
         e["changed"] = dt.date.today().isoformat()
+        stamp_login(e, old)
         e["edited"] = login_stamp()
         self.vault_save()
         self.save_now()

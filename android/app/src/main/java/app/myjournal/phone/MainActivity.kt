@@ -25,7 +25,7 @@ import java.util.Locale
 import java.util.UUID
 
 class MainActivity : PageActivity() {
-    private enum class Screen { WELCOME, WAIT, LOCKED, LIST, LOGIN, THEME }
+    private enum class Screen { WELCOME, WAIT, LOCKED, LIST, LOGIN, THEME, MAKER }
 
     private var screen = Screen.WELCOME
     private var search = ""
@@ -72,7 +72,7 @@ class MainActivity : PageActivity() {
 
     override fun back(): Boolean = when (screen) {
         Screen.LOGIN -> { leave { hideKeyboard(); showList() }; true }
-        Screen.THEME -> { showList(); true }
+        Screen.THEME, Screen.MAKER -> { showList(); true }
         else -> false
     }
 
@@ -210,7 +210,8 @@ class MainActivity : PageActivity() {
         val f = Look.field(this, "search…")
         f.setText(search)
         add(Look.row(this, Glass(this), Look.wide(f), gap = 10))
-        add(Look.link(this, "+ add a login") { showLogin(null) }, full = false)
+        add(Look.row(this, Look.link(this, "+ add a login") { showLogin(null) }, View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) },
+            Look.link(this, "make a strong password", Look.SMALL + 1) { showMaker() }, gap = 0))
         val listAt = body.childCount
         var listCount = 0
         fun refill() {
@@ -309,7 +310,7 @@ class MainActivity : PageActivity() {
     private fun showLogin(id: String?) {
         if (!Session.isOpen()) return route()
         val e = if (id == null) JSONObject().put("id", UUID.randomUUID().toString().replace("-", "").substring(0, 10))
-            .put("password", strongPassword()).also { newLogin = it }
+            .put("password", Maker.forLogin(this, store)).also { newLogin = it }
         else { newLogin = null; find(id) ?: return showList() }
         Session.touch()
         screen = Screen.LOGIN
@@ -396,11 +397,13 @@ class MainActivity : PageActivity() {
     private fun save() {
         val e = editing() ?: return
         if (!dirty()) return
+        val old = if (newLogin != null) JSONObject() else JSONObject(e.toString())
         for (k in KEYS) {
             var v = edits[k]?.text?.toString() ?: continue
             if (k == "site" || k == "user" || k == "url" || k == "group") v = v.trim()
             if (k == "group" && v.isEmpty()) e.remove("group") else e.put(k, v)
         }
+        Logins.stamp(e, old, Crypto.stamp())
         e.put("changed", Crypto.today()).put("edited", Crypto.stamp())
         if (newLogin != null) { Session.entries.add(e); newLogin = null }
         Session.save(store)
@@ -423,23 +426,9 @@ class MainActivity : PageActivity() {
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
     }
 
-    /** A strong password, like the journal makes: 20 characters, with capitals, small letters, numbers and symbols. */
-    private fun strongPassword(): String {
-        val sets = listOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
-        val rnd = java.security.SecureRandom()
-        val pw = sets.map { it[rnd.nextInt(it.length)] }.toMutableList()
-        val pool = sets.joinToString("")
-        while (pw.size < 20) pw.add(pool[rnd.nextInt(pool.length)])
-        pw.shuffle(rnd)
-        return pw.joinToString("")
-    }
-
+    /** "make a strong one": a new password in the box, shown; kept only when you save changes. */
     private fun remake(f: TextView, shown: () -> Unit) {
-        fun go() { f.text = strongPassword(); shown() }
-        if (f.text.isEmpty()) return go()
-        Ask.show(this, "Replace this password?",
-            "A new, strong password will replace the one saved here. Change it on the website too, or you won't be able to sign in.",
-            "Replace" to { go() }, "Cancel" to {})
+        f.text = Maker.forLogin(this, store); shown()
     }
 
     private fun copy(text: String, secret: Boolean) {
@@ -463,6 +452,90 @@ class MainActivity : PageActivity() {
                 Sync.soon(this)
                 showList()
             }, "Keep it" to {})
+    }
+
+    // ---------------------------------------------------------------- the password maker
+    /** "make a strong password": a password or passphrase to paste anywhere, as the journal's password maker makes
+     *  them, with its choices (kept for next time). */
+    private fun showMaker() {
+        if (!Session.isOpen()) return route()
+        Session.touch()
+        screen = Screen.MAKER
+        clear()
+        heading("Make a strong password", "copied ones are cleared after 30 seconds", back = allLogins())
+        val o = Maker.opts(store)
+        var secret = Maker.make(this, o)
+        val tabs = listOf("password", "passphrase").map { k ->
+            if (k == o.kind) Look.text(this, k, Look.BIG, Look.p.ink).apply { paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG }
+            else Look.link(this, k) { o.kind = k; Maker.keep(store, o); showMaker() }
+        }
+        add(Look.row(this, *tabs.toTypedArray(), gap = 26))
+        val shown = Look.lines(this, secret, 19f, Look.p.ink).apply { typeface = android.graphics.Typeface.MONOSPACE }
+        add(shown, skip = 1)
+        val info = Look.one(this, "", Look.SMALL, Look.p.pencil)
+        fun again() {
+            secret = Maker.make(this, o); shown.text = secret
+            val bits = Maker.bits(this, o)
+            info.text = "${Maker.strength(bits)}: about ${Math.round(bits)} bits"
+            Maker.keep(store, o)
+        }
+        add(Look.row(this, Look.wide(info), Look.link(this, "make another", Look.SMALL + 1) { again() }, gap = 10))
+        // how long: its length, or its number of words
+        val (lo, hi) = if (o.phrase) Maker.PP_MIN to Maker.PP_MAX else 1 to Maker.PW_MAX
+        val count = Look.text(this, (if (o.phrase) o.words else o.length).toString(), Look.BIG, Look.p.ink).apply {
+            minWidth = Look.dpi(context, 34); gravity = android.view.Gravity.END
+        }
+        val bar = android.widget.SeekBar(this).apply {
+            max = hi - lo; progress = (if (o.phrase) o.words else o.length) - lo
+            progressTintList = android.content.res.ColorStateList.valueOf(Look.p.red)
+            thumbTintList = android.content.res.ColorStateList.valueOf(Look.p.red)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Look.p.faint)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: android.widget.SeekBar?, v: Int, user: Boolean) {
+                    if (o.phrase) o.words = lo + v else o.length = lo + v
+                    count.text = (lo + v).toString(); again()
+                }
+                override fun onStartTrackingTouch(b: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(b: android.widget.SeekBar?) {}
+            })
+        }
+        val label = Look.small(this, if (o.phrase) "words" else "length").apply { width = Look.dpi(context, 64) }
+        add(Look.row(this, label, Look.wide(bar), count, gap = 4), skip = 1)
+        val note = Look.small(this, "", Look.p.red)
+        if (o.phrase) {
+            fun choices(name: String, list: List<Pair<String, String>>, now: String, set: (String) -> Unit) {
+                val chips = list.map { (v, l) -> chip(this, l, v == now) { set(v); Maker.keep(store, o); showMaker() } }
+                add(Look.row(this, Look.small(this, name).apply { width = Look.dpi(context, 108) }, *chips.toTypedArray(), gap = 6))
+            }
+            choices("case", Maker.CASES, o.case) { o.case = it }
+            choices("between words", Maker.SEPS, o.sep) { o.sep = it }
+        } else {
+            fun tick(key: String, label: String): View {
+                val t = Tick(this, o.on[key] == true)
+                return Look.row(this, t, Look.text(this, label, Look.SMALL + 1, Look.p.ink), gap = 8).apply {
+                    isClickable = true
+                    setOnClickListener {
+                        if (o.on[key] == true && o.on.values.count { it } == 1) { note.text = "It needs at least one kind of character."; return@setOnClickListener }
+                        note.text = ""
+                        o.on[key] = o.on[key] != true; t.on = o.on[key] == true; t.invalidate(); again()
+                    }
+                }
+            }
+            val s = Maker.SETS
+            add(Look.row(this, Look.wide(tick(s[0].first, s[0].second)), Look.wide(tick(s[1].first, s[1].second)), gap = 8))
+            add(Look.row(this, Look.wide(tick(s[2].first, s[2].second)), Look.wide(tick(s[3].first, s[3].second)), gap = 8))
+            add(tick(s[4].first, s[4].second), full = false)
+        }
+        add(note)
+        lateinit var copyB: TextView
+        copyB = Look.button(this, "Copy") {
+            copy(secret, true)
+            copyB.text = "Copied"
+            main.postDelayed({ copyB.text = "Copy" }, 1500)
+        }
+        copyB.width = Math.round(maxOf(copyB.paint.measureText("Copy"), copyB.paint.measureText("Copied"))) + copyB.paddingLeft + copyB.paddingRight + Look.dpi(this, 8)
+        add(copyB, skip = 1, full = false)
+        again()
     }
 
     // ---------------------------------------------------------------- the theme
