@@ -47,7 +47,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.4"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -844,6 +844,22 @@ def time_text(t):
     if not m or stamp_minutes(m) != t.hour * 60 + t.minute:
         text = f"{t.hour:02d}:{t.minute:02d}"
     return text
+
+
+def done_day(iso):
+    """The day a task was done, as a Done heading: "Today", "Yesterday", "Monday 14 December" (with the year if
+    it's not this one), or "Some time ago" if it doesn't say."""
+    try:
+        when = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "Some time ago"
+    days = (dt.date.today() - when.date()).days
+    if days == 0:
+        return "Today"
+    if days == 1:
+        return "Yesterday"
+    name = f"{when:%A} {when.day} {when:%B}"
+    return name if when.year == dt.date.today().year else f"{name} {when.year}"
 
 
 def when_text(iso):
@@ -3362,9 +3378,19 @@ class DoneContent(Content):
                        key=lambda t: t.get("done_at") or "")
         if self.app.settings.get("todo_newest_first", False):
             shown.reverse()
-        self.rows, k = [], 0
+        self.rows, self.heads, k = [], [], 0             # grouped by the day each was done, under its heading
         for t in shown:
-            when = when_text(t.get("done_at"))
+            day = done_day(t.get("done_at"))
+            if not self.heads or self.heads[-1][1] != day:
+                if self.heads:
+                    k += 1                                 # a blank line between days
+                self.heads.append([k, day, 0])
+                k += 1
+            self.heads[-1][2] += 1
+            try:                                           # (the heading says the day: just the time here)
+                when = time_text(dt.datetime.fromisoformat(t.get("done_at")))
+            except (TypeError, ValueError):
+                when = ""
             ww = self.sfm.horizontalAdvance(when) + 14 if when else 0
             lines = wrap_text(self.fm, t["text"], self.tw - ww)
             self.rows.append((t, k, lines, when))
@@ -3452,6 +3478,17 @@ class DoneContent(Content):
         if len(self.rows) > 1:
             paint_order_link(p, self, self.order_rect(), self.order_text())
         pg.draw_rules(p, self.scroll)
+        for k, day, n in self.heads:                     # each day's heading, as on the To-Do page, with how many
+            y = pg.baseline(k) - self.scroll
+            p.setFont(f.hand)
+            p.setPen(T.ink)
+            p.drawText(QPointF(pg.x0, y), day)
+            w = self.fm.horizontalAdvance(day)
+            p.setPen(QPen(qc(T.ink, 170), 1.3))
+            p.drawLine(QPointF(pg.x0, y + 4), QPointF(pg.x0 + w + 6, y + 3))
+            p.setFont(f.hand_small)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x0 + w + 14, y), str(n))
         hover_id = self.hover[1] if self.hover else None
         asc = self.fm.ascent()
         for t, k, lines, when in self.rows:

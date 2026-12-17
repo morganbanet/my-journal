@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.3.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.4.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +79,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.3_amd64.deb
+sudo apt install ./my-journal_1.3.4_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -132,7 +132,7 @@ The To-Do page has two lists: **Today** and **Soon**, each with its own "add a t
 - **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**; **Got it** / **Not got yet** on the shopping list) and **Delete**.
 - **Deleting:** **Delete** in that menu, or the × at the end of a task's line when you point at it. It always asks first.
 - **Find** (**Ctrl+F** on the To-Do pages, or **find** at the top of the To-Do page): the same kind of Find box as the journal's. Type words from a task, or when it was done (*yesterday*, *14 Dec*), and it lists every task that matches: still to do, on the shopping list, crossed off and archived, each saying which and when it was added and done, and anything on a past shopping list, with when that list was archived. Pick one and the book turns to it and highlights it for a moment.
-- **Archive:** crossed-off tasks stay on the To-Do page until you archive or clear them. Once something's crossed off, **archive crossed-off tasks** and **clear crossed-off tasks** appear under the lists. Archiving moves them to the **Done** page, on the right, with when you did them. Right-click a crossed-off task → **Archive** puts just that one away. On the Done page, right-click → **Back to the To-Do page** brings one back (still crossed off), and ticking its box again puts it back on your list to do.
+- **Archive:** crossed-off tasks stay on the To-Do page until you archive or clear them. Once something's crossed off, **archive crossed-off tasks** and **clear crossed-off tasks** appear under the lists. Archiving moves them to the **Done** page, on the right, with when you did them, grouped by day under headings like the To-Do page's (**Today**, **Yesterday**, **Tuesday 15 December**…), each with how many you did and the time beside each task. Right-click a crossed-off task → **Archive** puts just that one away. On the Done page, right-click → **Back to the To-Do page** brings one back (still crossed off), and ticking its box again puts it back on your list to do.
 - **Clearing:** **clear crossed-off tasks** (or right-click a crossed-off task → **Delete all crossed-off tasks**) deletes the crossed-off tasks on the To-Do page (not the archive), and **empty the archive**, under the Done list, deletes what's on the Done page. Both ask first.
 - **Scrolling:** a long list scrolls with the mouse wheel, and a scroll bar down the page's outer edge (a little stitched strip of the cover, in each theme's own colours) shows where you are. Drag it, or click it to jump.
 

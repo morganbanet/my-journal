@@ -236,13 +236,24 @@ class MainActivity : PageActivity() {
                 startActivity(Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:$packageName")))
             }, full = false)
         } else if (afm != null && afm.hasEnabledAutofillServices()) {
-            add(Look.lines(this, "Fills in logins on websites. In Chrome or Brave, also choose Autofill using another " +
-                "service in their Settings › Autofill services."))
+            add(Look.small(this, "fills in your logins on websites in Firefox"))
+            add(Look.link(this, "using Chrome or Brave? one switch to turn on there", Look.SMALL + 1) { chromeSteps() }, full = false)
         }
         add(Look.row(this, Look.small(this, "theme"), Look.link(this, Look.p.name, Look.SMALL + 1) { showThemes() }, gap = 10),
             full = false)
         if (keepScroll) scroll.post { scroll.scrollTo(0, y) }
     }
+
+    /** Chrome and Brave fill in with their own autofill until they're told to use the phone's (My Journal). */
+    private fun chromeSteps() = Ask.show(this, "Chrome or Brave",
+        "They fill in logins themselves until you turn one switch on in each:\n\n" +
+        "1.  Open Chrome (or Brave).\n" +
+        "2.  Tap the ⋮ menu, then Settings.\n" +
+        "3.  Tap Autofill services.\n" +
+        "4.  Choose Autofill using another service.\n" +
+        "5.  Let it restart.\n\n" +
+        "Then tap a sign-in box on a website, and your logins from My Journal come up above the keyboard.",
+        "Got it" to {})
 
     private fun matches(e: JSONObject): Boolean {
         val q = search.trim().lowercase()
