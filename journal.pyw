@@ -47,7 +47,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -4877,6 +4877,7 @@ class AboutContent(ScrollingRows):
                 out.append(("text", app.phone_seen(ph), f.hand_small, T.pencil))
             if not phones:
                 out.append(("text", "its own copy of your logins, kept in step over your Wi-Fi", f.hand_small, T.pencil))
+            out.append(("links", [(("phone", "get"), "get the phone app", app.get_phone_app)]))
             links = [(("phone", "pair"), "pair a phone", app.pair_phone)]
             if phones:
                 links.append((("phone", "forget"), "forget a phone", app.forget_phone))
@@ -7952,16 +7953,13 @@ class PasswordMakerBox(ConfirmBox):
             p.drawText(QRectF(b.right() + 9, rr.top(), rr.width() - 26, rr.height()), LEFT_MID, label)
 
 
-class PairBox(ConfirmBox):
-    """Pairing a phone: a QR code for the My Journal app on it to scan."""
+class QrBox(ConfirmBox):
+    """A box with a QR code for your phone to scan, under a few words."""
     W = 440
 
-    def __init__(self, app, parent, text):
+    def __init__(self, app, parent, title, words, text, no="Close"):
         self.qr = qr_matrix(text.encode("utf-8"))
-        self.paired_name = None
-        super().__init__(app, parent, "Pair your phone",
-                         "In the My Journal app on your phone, tap Pair with your PC and scan this. "
-                         "Your phone needs to be on the same Wi-Fi as this PC.", None, "Cancel")
+        super().__init__(app, parent, title, words, None, no)
 
     def extra_height(self):
         return 250
@@ -7979,6 +7977,17 @@ class PairBox(ConfirmBox):
             for x, v in enumerate(row):
                 if v:
                     p.drawRect(QRectF(box.left() + (x + 4) * cell, box.top() + (y + 4) * cell, cell + .3, cell + .3))
+
+
+class PairBox(QrBox):
+    """Pairing a phone: a QR code for the My Journal app on it to scan."""
+
+    def __init__(self, app, parent, text):
+        self.paired_name = None
+        super().__init__(app, parent, "Pair your phone",
+                         "In the My Journal app on your phone, tap Pair with your PC and scan this. "
+                         "Your phone needs to be on the same Wi-Fi as this PC. (No app on it yet? Close this and "
+                         "choose get the phone app.)", text, "Cancel")
 
     def paired(self, name):
         self.paired_name = name
@@ -9997,6 +10006,17 @@ class App:
             self.store.vault = base64.b64encode(Vault.seal(merged, key, base64.b64decode(head["salt"]))).decode()
             self.store.vault_sites = sorted({Autofill.tag(Autofill.base(h)) for e in merged for h in Autofill.login_hosts(e)})
             self.schedule_save()
+
+    PHONE_APP = "https://github.com/morganbanet/my-journal/releases/latest/download/my-journal-phone.apk"
+
+    def get_phone_app(self):
+        """A QR code to download the phone app from the journal's latest release."""
+        if self.asking or QApplication.activeModalWidget():
+            return
+        QrBox(self, self.book, "Get the phone app",
+              "Scan this with your phone's camera to download My Journal for Android (it needs Android 11 or "
+              "later). Open the download to install it: the first time, Android asks you to allow installing apps "
+              "from your browser. Then choose pair a phone.", self.PHONE_APP).exec()
 
     def pair_phone(self):
         if self.asking or QApplication.activeModalWidget():

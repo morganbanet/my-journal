@@ -1,6 +1,5 @@
 package app.myjournal.phone
 
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -26,7 +25,7 @@ import java.util.Locale
 import java.util.UUID
 
 class MainActivity : PageActivity() {
-    private enum class Screen { WELCOME, WAIT, LOCKED, LIST, LOGIN, EDIT }
+    private enum class Screen { WELCOME, WAIT, LOCKED, LIST, LOGIN, THEME }
 
     private var screen = Screen.WELCOME
     private var search = ""
@@ -49,8 +48,15 @@ class MainActivity : PageActivity() {
     override fun onStart() {
         super.onStart()
         Look.init(this)
+        if (busy) return                         // back from the app's own fingerprint screen or scanner
         route()
         if (store.paired() != null) Sync.soon(this)
+    }
+
+    /** Leaving the app (home, another app, the screen going off, or closing it) locks it. */
+    override fun onStop() {
+        if (!isChangingConfigurations && !busy) Session.lock()    // (not when it's only turned on its side)
+        super.onStop()
     }
 
     /** Which page to show: what this phone has, and whether it's open. */
@@ -60,15 +66,13 @@ class MainActivity : PageActivity() {
             store.vault() == null -> showWaiting()
             store.pending() != null -> { screen = Screen.LOCKED; showPassword(null) { route() } }
             !Session.isOpen() -> { screen = Screen.LOCKED; showUnlock { route() } }
-            screen == Screen.LOGIN && current != null -> showLogin(current!!)
-            screen == Screen.EDIT -> showList()
             else -> showList()
         }
     }
 
     override fun back(): Boolean = when (screen) {
-        Screen.LOGIN -> { showList(); true }
-        Screen.EDIT -> { if (current != null && find(current!!) != null) showLogin(current!!) else showList(); true }
+        Screen.LOGIN -> { leave { hideKeyboard(); showList() }; true }
+        Screen.THEME -> { showList(); true }
         else -> false
     }
 
@@ -86,13 +90,13 @@ class MainActivity : PageActivity() {
         screen = Screen.WELCOME
         clear()
         heading("My Journal", "your passwords, on your phone")
-        add(Look.text(this, "A copy of the logins in your journal, kept up to date with your PC over your Wi-Fi " +
-            "(both ways), to fill in on websites in Firefox, Chrome and other browsers."), 22)
-        add(Look.text(this, "On your PC, open My Journal's Settings, turn to the This Journal page and click " +
-            "pair a phone. Then:"), 16)
-        val err = Look.small(this, message ?: "", Look.p.red)
-        addLeft(Look.button(this, "Pair with your PC") { scan(err) }, 22)
-        add(err, 10)
+        add(Look.lines(this, "A copy of the logins in your journal, kept up to date with your PC over your Wi-Fi " +
+            "(both ways), to fill in on websites in Firefox, Chrome and other browsers.", Look.BIG, Look.p.ink))
+        add(Look.lines(this, "On your PC, open My Journal's Settings, turn to the This Journal page and click " +
+            "pair a phone. Then:", Look.BIG, Look.p.ink), skip = 1)
+        val err = Look.lines(this, message ?: "", Look.SMALL, Look.p.red)
+        add(Look.button(this, "Pair with your PC") { scan(err) }, skip = 1, full = false)
+        add(err)
         // (test builds only: a pairing handed over by adb, as if the QR code had been scanned)
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             intent.getStringExtra("pair")?.let { Link.parsePairing(it) }?.let { intent.removeExtra("pair"); pair(it, err) }
@@ -106,7 +110,9 @@ class MainActivity : PageActivity() {
 
     private fun scan(err: TextView) {
         val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        busy = true
         GmsBarcodeScanning.getClient(this, opts).startScan()
+            .addOnCompleteListener { busy = false }
             .addOnSuccessListener { code ->
                 val p = Link.parsePairing(code.rawValue ?: "")
                 if (p == null) { err.text = "That isn't My Journal's pairing code." } else pair(p, err)
@@ -129,6 +135,7 @@ class MainActivity : PageActivity() {
                     else "Your PC said no: pair again from its Settings."
                 } else {
                     store.remember(pcName = reply.optString("pc_name").ifBlank { null })
+                    Look.init(this); root.invalidate()             // (in your PC's theme)
                     Sync.schedule(this)
                     showWaiting()
                     Sync.soon(this)
@@ -142,11 +149,12 @@ class MainActivity : PageActivity() {
         screen = Screen.WAIT
         clear()
         heading("My Journal", "your passwords, on your phone")
-        add(Look.text(this, "Paired with ${pcName()}."), 22)
-        statusView = Look.small(this, status())
-        add(statusView!!, 8)
-        addLeft(Look.link(this, "try again") { statusView?.text = "Getting your logins from ${pcName()}…"; Sync.soon(this) }, 10)
-        addLeft(Look.link(this, "pair with a different PC") { store.forgetAll(); showWelcome() }, 4)
+        add(Look.text(this, "Paired with ${pcName()}."))
+        statusView = Look.lines(this, status())
+        add(statusView!!)
+        add(Look.link(this, "try again") { statusView?.text = "Getting your logins from ${pcName()}…"; Sync.soon(this) },
+            skip = 1, full = false)
+        add(Look.link(this, "pair with a different PC") { store.forgetAll(); showWelcome() }, full = false)
     }
 
     private fun status(): String {
@@ -185,10 +193,12 @@ class MainActivity : PageActivity() {
 
     private fun lockLink(): View {
         val l = Look.link(this, "lock") { Session.lock(); current = null; route() }
-        val pad = Padlock(this, 15f)
-        return Look.row(this, pad, l, gap = 6).apply { setOnClickListener { l.performClick() } }
+        return Look.row(this, Padlock(this, 15f), l, gap = 6).apply { setOnClickListener { l.performClick() } }
     }
 
+    private fun allLogins() = Look.link(this, "‹ all logins", Look.SMALL + 1) { back() }
+
+    /** The list, as on the journal's left-hand page: search, add, then your logins under their groups. */
     private fun showList(keepScroll: Boolean = false) {
         if (!Session.isOpen()) return route()
         Session.touch()
@@ -199,126 +209,241 @@ class MainActivity : PageActivity() {
         heading("Passwords", "kept under lock and key", lockLink())
         val f = Look.field(this, "search…")
         f.setText(search)
-        add(f, 10)
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        addLeft(Look.link(this, "+ add a login") { showEdit(null) }, 4)
-        add(list, 6)
-        fill(list)
+        add(Look.row(this, Glass(this), Look.wide(f), gap = 10))
+        add(Look.link(this, "+ add a login") { showLogin(null) }, full = false)
+        val listAt = body.childCount
+        var listCount = 0
+        fun refill() {
+            repeat(listCount) { body.removeViewAt(listAt) }
+            val rows = listRows()
+            rows.forEachIndexed { i, v -> body.addView(v, listAt + i, v.layoutParams as? Sheet.LP ?: Sheet.LP()) }
+            listCount = rows.size
+        }
+        refill()
         f.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) { search = s.toString(); fill(list) }
+            override fun afterTextChanged(s: Editable?) { search = s.toString(); refill() }
         })
-        statusView = Look.small(this, status()).apply {
+        statusView = Look.lines(this, status()).apply {
             setOnClickListener { text = "Syncing with ${pcName()}…"; Sync.soon(this@MainActivity) }
         }
-        add(Look.rule(this), 26)
-        add(statusView!!, 8)
+        add(statusView!!, skip = 1)
         val afm = getSystemService(AutofillManager::class.java)
         if (afm != null && afm.isAutofillSupported && !afm.hasEnabledAutofillServices()) {
-            add(Look.text(this, "Fill in your logins on websites:", 17f), 14)
-            addLeft(Look.link(this, "turn on autofill with My Journal", 17f) {
+            add(Look.link(this, "turn on autofill with My Journal", Look.SMALL + 1) {
                 startActivity(Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:$packageName")))
-            })
+            }, full = false)
         } else if (afm != null && afm.hasEnabledAutofillServices()) {
-            add(Look.small(this, "Fills in logins on websites. In Chrome or Brave, also choose Autofill using another " +
-                "service in their Settings › Autofill services."), 12)
+            add(Look.lines(this, "Fills in logins on websites. In Chrome or Brave, also choose Autofill using another " +
+                "service in their Settings › Autofill services."))
         }
+        add(Look.row(this, Look.small(this, "theme"), Look.link(this, Look.p.name, Look.SMALL + 1) { showThemes() }, gap = 10),
+            full = false)
         if (keepScroll) scroll.post { scroll.scrollTo(0, y) }
     }
 
     private fun matches(e: JSONObject): Boolean {
         val q = search.trim().lowercase()
         if (q.isEmpty()) return true
-        return listOf("site", "user", "url", "group", "notes").any { e.optString(it).lowercase().contains(q) }
+        return listOf("site", "user", "url", "group").any { e.optString(it).lowercase().contains(q) }
     }
 
-    private fun fill(list: LinearLayout) {
-        list.removeAllViews()
-        val shown = Session.entries.filter { matches(it) }.sortedBy { Sites.title(it).lowercase() }
-        if (Session.entries.isEmpty()) {
-            list.addView(Look.small(this, "No logins yet. Add one here or in the journal on ${pcName()}."))
-            return
-        }
-        if (shown.isEmpty()) { list.addView(Look.small(this, "Nothing matches “$search”.")); return }
-        val groups = shown.groupBy { it.optString("group").trim().lowercase() }
-        val names = shown.filter { it.optString("group").isNotBlank() }
-            .groupBy { it.optString("group").trim().lowercase() }
+    private fun groupKey(e: JSONObject) = e.optString("group").trim().lowercase().replace(Regex("\\s+"), " ")
+
+    /** The list's lines, ordered as in the journal: by group (those without one last, under "no group"), then by
+     *  title. No headings at all until some login has a group. */
+    private fun listRows(): List<View> {
+        val out = mutableListOf<View>()
+        if (Session.entries.isEmpty()) return listOf(Look.small(this, "nothing saved yet"))
+        val shown = Session.entries.filter { matches(it) }
+            .sortedWith(compareBy({ groupKey(it).ifEmpty { "\uffff" } }, { it.optString("site").trim().lowercase().ifEmpty { "\uffff" } },
+                { it.optString("id") }))
+        if (shown.isEmpty()) return listOf(Look.small(this, "no matches"))
+        if (Session.entries.none { groupKey(it).isNotEmpty() }) return shown.map { loginRow(it, 0) }
+        val names = Session.entries.filter { groupKey(it).isNotEmpty() }.groupBy { groupKey(it) }
             .mapValues { (_, es) -> es.map { it.optString("group").trim() }.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key }
-        groups[""]?.forEach { list.addView(loginRow(it, false)) }
-        for (key in names.keys.sortedBy { names[it]!!.lowercase() }) {
-            val folded = key in closed && search.isBlank()
-            val head = Look.text(this, (if (folded) "▸  " else "▾  ") + names[key], 19f, Look.p.ink).apply {
-                typeface = android.graphics.Typeface.create(Look.hand, android.graphics.Typeface.BOLD)
-                setPadding(0, Look.dpi(context, 10), 0, Look.dpi(context, 4))
-                setOnClickListener { if (key in closed) closed.remove(key) else closed.add(key); fill(list) }
-            }
-            list.addView(head)
-            if (!folded) groups[key]?.forEach { list.addView(loginRow(it, true)) }
+        val searching = search.isNotBlank()
+        for ((key, members) in shown.groupBy { groupKey(it) }) {
+            val open = searching || key !in closed
+            val name = if (key.isEmpty()) "no group" else names[key] ?: key
+            val arrow = Arrow(this, open, if (key.isEmpty()) Look.p.pencil else Look.p.red)
+            val label = Look.one(this, name, Look.BIG, if (key.isEmpty()) Look.p.pencil else Look.p.ink)
+            val row = Look.row(this, arrow, label, Look.small(this, members.size.toString()), gap = 8)
+            out.add(Look.tappable(this, row) {
+                if (!searching) { if (key in closed) closed.remove(key) else closed.add(key); showList(keepScroll = true) }
+            }.apply { layoutParams = Sheet.LP(indent = Look.dpi(this@MainActivity, -6)) })
+            if (open) members.forEach { out.add(loginRow(it, 24)) }
         }
+        return out
     }
 
-    private fun loginRow(e: JSONObject, inGroup: Boolean): View {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(Look.dpi(context, if (inGroup) 22 else 0), Look.dpi(context, 7), 0, Look.dpi(context, 7))
-            isClickable = true
-            background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Look.withAlpha(Look.p.ink, 30)), null,
-                android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE))
-            setOnClickListener { showLogin(e.optString("id")) }
+    /** A login in the list: its title, and its username pencilled at the right. */
+    private fun loginRow(e: JSONObject, indent: Int): View {
+        val site = e.optString("site").trim()
+        val title = Look.wide(Look.one(this, site.ifEmpty { "untitled" }, Look.BIG, if (site.isEmpty()) Look.p.faint else Look.p.ink), 1f)
+        val user = Look.one(this, e.optString("user").trim(), Look.SMALL, Look.p.pencil).apply {
+            maxWidth = (resources.displayMetrics.widthPixels * .42f).toInt()
         }
-        box.addView(Look.text(this, Sites.title(e), 20f))
-        e.optString("user").takeIf { it.isNotBlank() }?.let { box.addView(Look.small(this, it)) }
-        return box
+        val row = Look.row(this, title, user, gap = 12)
+        return Look.tappable(this, row) { showLogin(e.optString("id")) }.apply { layoutParams = Sheet.LP(indent = Look.dpi(this@MainActivity, indent - 6)) }
     }
 
-    // ---------------------------------------------------------------- one login
-    private fun showLogin(id: String) {
-        val e = find(id) ?: return showList()
+    // ---------------------------------------------------------------- one login, as on the journal's right-hand page
+    private val FIELDS = listOf(Triple("site", "title", "e.g. gmail"), Triple("user", "username", "name or email"),
+        Triple("password", "password", ""), Triple("url", "website", "https://…"), Triple("group", "group", "e.g. Work, Shopping"))
+    private val KEYS = listOf("site", "user", "password", "url", "group", "notes")
+    private var edits = mutableMapOf<String, TextView>()
+    private var newLogin: JSONObject? = null                 // "+ add a login": not in the list until it's saved
+    private var pwShown = false
+
+    private fun same(k: String, a: String, b: String) = if (k == "password" || k == "notes") a == b else a.trim() == b.trim()
+    private fun editing(): JSONObject? = newLogin ?: current?.let { find(it) }
+    private fun dirty(): Boolean {
+        val e = editing() ?: return false
+        if (newLogin != null) return true
+        return KEYS.any { k -> edits[k]?.let { !same(k, it.text.toString(), e.optString(k)) } == true }
+    }
+
+    /** A login's page: what's in it, ready to change, kept when you **save changes**. [id] null: a new one. */
+    private fun showLogin(id: String?) {
+        if (!Session.isOpen()) return route()
+        val e = if (id == null) JSONObject().put("id", UUID.randomUUID().toString().replace("-", "").substring(0, 10))
+            .put("password", strongPassword()).also { newLogin = it }
+        else { newLogin = null; find(id) ?: return showList() }
         Session.touch()
         screen = Screen.LOGIN
-        current = id
+        current = e.optString("id")
+        pwShown = id == null
         clear()
-        addLeft(Look.link(this, "‹ all logins", 17f) { showList() })
-        heading(Sites.title(e))
-        e.optString("changed").takeIf { it.isNotBlank() }?.let { c ->
-            val d = try { SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(c) } catch (x: Exception) { null }
-            if (d != null) add(Look.subtitle(this, "changed " + SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(d))
-                .apply { gravity = Gravity.END })
-        }
-        fun part(label: String, value: View, vararg acts: View) {
-            add(Look.small(this, label), 14)
-            add(Look.row(this, Look.wide(value), *acts))
-        }
-        if (e.optString("user").isNotBlank())
-            part("username", Look.text(this, e.optString("user"), 20f).apply { setTextIsSelectable(true) },
-                Look.link(this, "copy") { copy(e.optString("user"), false) })
-        if (e.optString("password").isNotEmpty()) {
-            val pw = Look.text(this, "••••••••••", 20f)
-            var shown = false
-            lateinit var show: TextView
-            show = Look.link(this, "show") {
-                shown = !shown
-                pw.text = if (shown) e.optString("password") else "••••••••••"
-                pw.typeface = if (shown) android.graphics.Typeface.MONOSPACE else Look.hand
-                pw.setTextIsSelectable(shown)
-                show.text = if (shown) "hide" else "show"
+        val sub = heading(e.optString("site").trim().ifEmpty { "New login" }, "", back = allLogins())!!
+        edits = mutableMapOf()
+        val labelW = Look.dpi(this, 88)
+        fun label(s: String) = Look.small(this, s).apply { width = labelW }
+        val undoV = Look.link(this, "undo changes") { showLogin(id) }
+        val saveV = Look.button(this, "save changes") { save() }
+        lateinit var titleView: TextView
+        titleView = (body.getChildAt(0) as LinearLayout).getChildAt(1) as TextView
+        fun refresh() {
+            val d = dirty()
+            sub.text = when {
+                newLogin != null -> "a new login, not saved yet"
+                d -> "changes not saved yet"
+                else -> changedText(e)
             }
-            part("password", pw, show, Look.link(this, "copy") { copy(e.optString("password"), true) })
+            titleView.text = edits["site"]?.text?.toString()?.trim()?.ifEmpty { null } ?: if (newLogin != null) "New login" else "untitled"
+            undoV.visibility = if (d && newLogin == null) View.VISIBLE else View.INVISIBLE
+            saveV.visibility = if (d) View.VISIBLE else View.INVISIBLE
         }
-        val url = e.optString("url").trim()
-        if (url.isNotBlank())
-            part("website", Look.link(this, url, 19f) {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if ("://" in url) url else "https://$url"))) } catch (x: Exception) { }
-            })
-        if (e.optString("group").isNotBlank()) part("group", Look.text(this, e.optString("group").trim(), 20f))
-        if (e.optString("notes").isNotBlank()) part("notes", Look.text(this, e.optString("notes"), 19f).apply { setTextIsSelectable(true) })
-        add(Look.rule(this), 22)
-        add(Look.row(this, Look.link(this, "edit") { showEdit(id) }, Look.link(this, "delete this login") { delete(e) }, gap = 34), 6)
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { refresh() }
+        }
+        for ((k, lab, hint) in FIELDS) {
+            val f = Look.field(this, hint)
+            f.setText(e.optString(k))
+            edits[k] = f
+            val extra: View? = when (k) {
+                "user" -> Look.link(this, "copy") { copy(f.text.toString(), false) }
+                "url" -> Look.link(this, "open") {
+                    val url = f.text.toString().trim()
+                    if (url.isNotEmpty()) try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if ("://" in url) url else "https://$url")))
+                    } catch (x: Exception) { }
+                }
+                else -> null
+            }
+            if (k == "password") {
+                f.typeface = android.graphics.Typeface.MONOSPACE         // every character plain: l, 1 and I look different
+                f.textSize = 17f
+                f.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                if (!pwShown) f.transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            }
+            add(if (extra == null) Look.row(this, label(lab), Look.wide(f), gap = 0) else Look.row(this, label(lab), Look.wide(f), extra, gap = 0))
+            if (k == "password") {
+                lateinit var show: TextView
+                show = Look.link(this, if (pwShown) "hide" else "show") {
+                    pwShown = !pwShown
+                    f.transformationMethod = if (pwShown) null else android.text.method.PasswordTransformationMethod.getInstance()
+                    f.setSelection(f.text.length)
+                    show.text = if (pwShown) "hide" else "show"
+                }
+                add(Look.row(this, show, Look.link(this, "copy") { copy(f.text.toString(), true) },
+                    Look.link(this, "make a strong one") { remake(f) { if (!pwShown) show.performClick() } }, gap = 24), indent = 88)
+            }
+            f.addTextChangedListener(watcher)
+        }
+        add(label("notes"))
+        val notes = Look.field(this, "notes…", multi = true).apply { minLines = 4 }
+        notes.setText(e.optString("notes"))
+        notes.addTextChangedListener(watcher)
+        edits["notes"] = notes
+        add(notes)
+        val left = if (newLogin != null) Look.link(this, "don't add it") { newLogin = null; showList() }
+            else Look.link(this, "delete this login") { delete(e) }
+        add(Look.row(this, left, View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }, undoV,
+            View(this).apply { layoutParams = LinearLayout.LayoutParams(Look.dpi(this@MainActivity, 18), 1) }, saveV, gap = 0), skip = 1)
+        refresh()
+    }
+
+    private fun changedText(e: JSONObject): String {
+        val d = try { SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(e.optString("changed")) } catch (x: Exception) { null }
+        return if (d == null) "a new login" else "changed " + SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(d)
+    }
+
+    /** Keep what's changed (a new login joins the list). */
+    private fun save() {
+        val e = editing() ?: return
+        if (!dirty()) return
+        for (k in KEYS) {
+            var v = edits[k]?.text?.toString() ?: continue
+            if (k == "site" || k == "user" || k == "url" || k == "group") v = v.trim()
+            if (k == "group" && v.isEmpty()) e.remove("group") else e.put(k, v)
+        }
+        e.put("changed", Crypto.today()).put("edited", Crypto.stamp())
+        if (newLogin != null) { Session.entries.add(e); newLogin = null }
+        Session.save(store)
+        Sync.soon(this)
+        hideKeyboard()
+        showLogin(e.optString("id"))
+    }
+
+    /** Leaving a login with changes not saved: save them, drop them, or stay (as the journal asks). */
+    private fun leave(then: () -> Unit) {
+        if (screen != Screen.LOGIN || !dirty()) { then(); return }
+        val new = newLogin != null
+        val name = edits["site"]?.text?.toString()?.trim().orEmpty()
+        Ask.show(this, if (new) "Save this login?" else "Save your changes?",
+            if (new) "${name.ifEmpty { "This new login" }} isn't saved yet." else "You've changed ${name.ifEmpty { "this login" }}, and it isn't saved yet.",
+            "Save" to { save(); then() }, (if (new) "Don't add it" else "Don't save") to { newLogin = null; then() }, "Cancel" to {})
+    }
+
+    private fun hideKeyboard() {
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    /** A strong password, like the journal makes: 20 characters, with capitals, small letters, numbers and symbols. */
+    private fun strongPassword(): String {
+        val sets = listOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+        val rnd = java.security.SecureRandom()
+        val pw = sets.map { it[rnd.nextInt(it.length)] }.toMutableList()
+        val pool = sets.joinToString("")
+        while (pw.size < 20) pw.add(pool[rnd.nextInt(pool.length)])
+        pw.shuffle(rnd)
+        return pw.joinToString("")
+    }
+
+    private fun remake(f: TextView, shown: () -> Unit) {
+        fun go() { f.text = strongPassword(); shown() }
+        if (f.text.isEmpty()) return go()
+        Ask.show(this, "Replace this password?",
+            "A new, strong password will replace the one saved here. Change it on the website too, or you won't be able to sign in.",
+            "Replace" to { go() }, "Cancel" to {})
     }
 
     private fun copy(text: String, secret: Boolean) {
+        if (text.isEmpty()) return
         val cm = getSystemService(ClipboardManager::class.java) ?: return
         val clip = ClipData.newPlainText("My Journal", text)
         if (secret) clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
@@ -329,59 +454,35 @@ class MainActivity : PageActivity() {
     }
 
     private fun delete(e: JSONObject) {
-        AlertDialog.Builder(this)
-            .setTitle("Delete this login?")
-            .setMessage("${Sites.title(e)} and its password will be removed, here and from your journal on ${pcName()}.")
-            .setPositiveButton("Delete") { _, _ ->
+        val name = e.optString("site").trim().ifEmpty { "This login" }
+        Ask.show(this, "Delete this login?", "$name and its password will be removed, here and from your journal on ${pcName()}.",
+            "Delete" to {
                 Session.entries.remove(e)
                 store.setGone(store.gone().put(e.optString("id"), Crypto.stamp()))
                 Session.save(store)
                 Sync.soon(this)
                 showList()
-            }
-            .setNegativeButton("Keep it", null)
-            .show()
+            }, "Keep it" to {})
     }
 
-    // ---------------------------------------------------------------- adding or changing one
-    private fun showEdit(id: String?) {
-        val e = id?.let { find(it) }
-        Session.touch()
-        screen = Screen.EDIT
-        current = id
+    // ---------------------------------------------------------------- the theme
+    /** Classic, Rustic or Café, as in the journal's Settings: your PC's until you choose one here. */
+    private fun showThemes() {
+        screen = Screen.THEME
         clear()
-        addLeft(Look.link(this, "‹ cancel", 17f) { back() })
-        heading(if (e == null) "A new login" else "Change this login")
-        val fields = linkedMapOf(
-            "site" to Look.field(this, "e.g. gmail"),
-            "user" to Look.field(this, "your username or email"),
-            "password" to Look.field(this, "its password"),
-            "url" to Look.field(this, "e.g. mail.google.com"),
-            "group" to Look.field(this, "e.g. work"),
-            "notes" to Look.field(this, "anything else", multi = true))
-        val labels = mapOf("site" to "title", "user" to "username", "password" to "password", "url" to "website",
-            "group" to "group", "notes" to "notes")
-        fields["password"]!!.typeface = android.graphics.Typeface.MONOSPACE
-        for ((k, f) in fields) {
-            f.setText(e?.optString(k) ?: "")
-            add(Look.small(this, labels[k]!!), 12)
-            add(f)
+        heading("Theme", "how your pages look", back = allLogins())
+        val chosen = store.state().optString("theme")
+        val pc = store.paired()?.theme ?: "classic"
+        fun pick(key: String) { store.setState { it.put("theme", key) }; Look.init(this); root.invalidate(); showThemes() }
+        fun option(name: String, blurb: String, on: Boolean, key: String) {
+            val row = Look.row(this, Look.text(this, name, Look.BIG, Look.p.ink), Look.wide(Look.one(this, blurb, Look.SMALL, Look.p.pencil)), gap = 14)
+            add(Look.tappable(this, row) { pick(key) }.apply {
+                if (on) background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Look.withAlpha(Look.p.select, 170)); cornerRadius = Look.dp(context, 4f)
+                }
+            }, indent = -6)
         }
-        val err = Look.small(this, "", Look.p.red)
-        add(err, 6)
-        add(Look.row(this, Look.button(this, "Save") {
-            val v = fields.mapValues { (k, f) -> if (k == "notes" || k == "password") f.text.toString() else f.text.toString().trim() }
-            if (v["site"]!!.isEmpty() && v["url"]!!.isEmpty() && v["user"]!!.isEmpty()) {
-                err.text = "Give it a title (or a website) first."
-                return@button
-            }
-            val login = e ?: JSONObject().put("id", UUID.randomUUID().toString().replace("-", "").substring(0, 10))
-            for ((k, x) in v) if (k == "group" && x.isEmpty()) login.remove("group") else login.put(k, x)
-            login.put("changed", Crypto.today()).put("edited", Crypto.stamp())
-            if (e == null) Session.entries.add(login)
-            Session.save(store)
-            Sync.soon(this)
-            showLogin(login.optString("id"))
-        }, Look.button(this, "Cancel", main = false) { back() }), 14)
+        option("As on ${pcName()}", Look.theme(pc).name, chosen.isEmpty(), "")
+        for (t in Look.THEMES) option(t.name, t.blurb, chosen == t.key, t.key)
     }
 }

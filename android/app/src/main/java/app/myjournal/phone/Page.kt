@@ -25,9 +25,12 @@ import org.json.JSONArray
 abstract class PageActivity : Activity() {
     protected lateinit var root: FrameLayout
     protected lateinit var scroll: ScrollView
-    protected lateinit var body: LinearLayout
+    protected lateinit var body: Sheet
     private lateinit var page: PageBackground
     protected val store by lazy { Store(this) }
+    /** Something of this app's own is over it for a moment (the fingerprint or PIN screen, the QR scanner):
+     *  leaving for that isn't leaving the app. */
+    protected var busy = false
     protected val main = Handler(Looper.getMainLooper())
 
     override fun onCreate(saved: Bundle?) {
@@ -37,8 +40,8 @@ abstract class PageActivity : Activity() {
         page = PageBackground(this)
         root = FrameLayout(this)
         root.background = page
-        scroll = ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false }
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll = ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false; defaultFocusHighlightEnabled = false }
+        body = Sheet(this)
         scroll.addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(scroll)
         root.setOnApplyWindowInsetsListener { v, ins ->
@@ -50,12 +53,13 @@ abstract class PageActivity : Activity() {
             scroll.setPadding(0, 0, 0, 0)
             (scroll.layoutParams as FrameLayout.LayoutParams).setMargins(bars.left + m, bars.top + m, bars.right + m,
                 maxOf(bars.bottom, ime.bottom) + m)
-            body.setPadding(pad, Look.dpi(this, 18), pad, Look.dpi(this, 28))
+            body.setPadding(pad + Look.dpi(this, 8), Look.dpi(this, 14), pad, Look.dpi(this, 28))
             scroll.requestLayout()
             v.invalidate()
             WindowInsets.CONSUMED
         }
         setContentView(root)
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS   // (nothing here to fill in)
         window.insetsController?.setSystemBarsAppearance(0,
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { if (!back()) finish() }
@@ -64,31 +68,35 @@ abstract class PageActivity : Activity() {
     /** Back: true if the screen went back somewhere itself. */
     open fun back(): Boolean = false
 
-    protected fun clear(): LinearLayout {
+    protected fun clear(): Sheet {
         body.removeAllViews()
+        body.head = 0
         scroll.scrollTo(0, 0)
         return body
     }
 
-    protected fun add(v: View, top: Int = 0): View {
-        val h = (v.layoutParams as? ViewGroup.LayoutParams)?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT   // (a rule's own height)
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
-        lp.topMargin = Look.dpi(this, top)
-        body.addView(v, lp)
+    /** Onto the page, on the next ruled line ([skip] lines further down): across the page, or just as wide as it is
+     *  ([full] false), set in by [indent] dp or at [gravity]. */
+    protected fun add(v: View, skip: Int = 0, full: Boolean = true, gravity: Int = Gravity.START, indent: Int = 0, at: Int = -1): View {
+        body.addView(v, at, Sheet.LP(skip, gravity, Look.dpi(this, indent), full))
         return v
     }
 
-    protected fun addLeft(v: View, top: Int = 0): View {
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = Look.dpi(this, top)
-        body.addView(v, lp)
-        return v
-    }
-
-    protected fun heading(title: String, sub: String? = null, right: View? = null) {
+    /** The page's title, as in the journal: written large, [right] beside it (lock), [sub] pencilled under it at
+     *  the right, and [back] (‹ all logins) over it. The page's ruled lines start below. */
+    protected fun heading(title: String, sub: String? = null, right: View? = null, back: View? = null): TextView? {
+        val h = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (back != null) h.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val t = Look.title(this, title)
-        add(if (right == null) t else Look.row(this, Look.wide(t), right))
-        if (sub != null) add(Look.subtitle(this, sub).apply { gravity = Gravity.END })
+        h.addView(if (right == null) t else Look.row(this, Look.wide(t), right).apply { gravity = Gravity.CENTER_VERTICAL })
+        var subView: TextView? = null
+        if (sub != null) {
+            subView = Look.subtitle(this, sub).apply { gravity = Gravity.END; setPadding(0, 0, 0, Look.dpi(context, 2)) }
+            h.addView(subView)
+        }
+        body.addView(h, Sheet.LP())
+        body.head = body.childCount
+        return subView
     }
 
     // ---------------------------------------------------------------- opening your logins
@@ -98,9 +106,10 @@ abstract class PageActivity : Activity() {
         val auth = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val b = BiometricPrompt.Builder(this).setTitle(title).setAllowedAuthenticators(auth)
         if (sub != null) b.setSubtitle(sub)
+        busy = true
         b.build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = ok()
-            override fun onAuthenticationError(code: Int, msg: CharSequence?) = no(msg?.toString())
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) { busy = false; ok() }
+            override fun onAuthenticationError(code: Int, msg: CharSequence?) { busy = false; no(msg?.toString()) }
         })
     }
 
@@ -160,18 +169,17 @@ abstract class PageActivity : Activity() {
         val pending = store.pending() != null
         val useDevice = store.hasKey() && deviceLock() && !pending
         heading("Passwords", "kept under lock and key")
-        add(Look.gap(this, 30))
-        val lock = Padlock(this, 54f) { Look.p.tab }
-        addLeft(lock).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL }
-        add(Look.text(this, "Locked", 22f).apply { gravity = Gravity.CENTER }, 12)
+        val lock = Padlock(this, 58f) { Look.p.tabs[3] }
+        add(lock, skip = 2, full = false, gravity = Gravity.CENTER_HORIZONTAL)
+        add(Look.text(this, "Locked").apply { gravity = Gravity.CENTER }, skip = 1)
         val err = Look.small(this, message ?: "", Look.p.red).apply { gravity = Gravity.CENTER }
         if (useDevice) {
             add(Look.small(this, "they open with your fingerprint or screen lock").apply { gravity = Gravity.CENTER })
-            add(err, 6)
+            add(err)
             val open = Look.button(this, "Open") { openWithDevice(opened) { err.text = it ?: "" } }
-            addLeft(open, 22).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL }
-            addLeft(Look.link(this, "use your journal's password instead", 17f) { showPassword(null, opened) }, 18)
-                .apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL }
+            add(open, full = false, gravity = Gravity.CENTER_HORIZONTAL)
+            add(Look.link(this, "use your journal's password instead", Look.SMALL + 1) { showPassword(null, opened) }, skip = 1,
+                full = false, gravity = Gravity.CENTER_HORIZONTAL)
             if (message == null) open.post { open.performClick() }
         } else {
             b.removeAllViews()
@@ -183,22 +191,24 @@ abstract class PageActivity : Activity() {
         clear()
         val pending = store.pending() != null
         heading("Open your passwords")
-        add(Look.text(this, if (pending) "Your journal's password was changed on ${pcName()}. Type the new one."
-            else "Type your journal's password: the one that opens My Journal on ${pcName()}."), 16)
+        add(Look.lines(this, if (pending) "Your journal's password was changed on ${pcName()}. Type the new one."
+            else "Type your journal's password: the one that opens My Journal on ${pcName()}.", Look.BIG, Look.p.ink))
         if (deviceLock() && !store.hasKey())
-            add(Look.small(this, "Just this once: after that, your fingerprint or screen lock opens them."), 6)
+            add(Look.lines(this, "Just this once: after that, your fingerprint or screen lock opens them."))
         val f = Look.field(this, "your journal's password", secret = true)
+        f.typeface = android.graphics.Typeface.MONOSPACE       // (every character plain, as in the journal: l, 1 and I differ)
+        f.textSize = 17f
         var shown = false
         lateinit var eye: TextView
-        eye = Look.link(this, "show", 17f) {
+        eye = Look.link(this, "show") {
             shown = !shown
             f.transformationMethod = if (shown) null else android.text.method.PasswordTransformationMethod.getInstance()
             f.setSelection(f.text.length)
             eye.text = if (shown) "hide" else "show"
         }
-        add(Look.row(this, Look.wide(f), eye), 18)
+        add(Look.row(this, Look.wide(f), eye), skip = 1)
         val err = Look.small(this, message ?: "", Look.p.red)
-        add(err, 4)
+        add(err)
         lateinit var go: TextView
         fun submit() {
             if (f.text.isEmpty()) return
@@ -208,7 +218,7 @@ abstract class PageActivity : Activity() {
             }
         }
         go = Look.button(this, "Open") { submit() }
-        addLeft(go, 16)
+        add(go, full = false)
         f.imeOptions = EditorInfo.IME_ACTION_GO
         f.setOnEditorActionListener { _, a, ev ->
             if (a == EditorInfo.IME_ACTION_GO || ev?.keyCode == KeyEvent.KEYCODE_ENTER) { submit(); true } else false

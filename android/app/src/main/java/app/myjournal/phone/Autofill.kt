@@ -113,8 +113,6 @@ class JournalAutofillService : AutofillService() {
         val st = request.fillContexts.lastOrNull()?.structure ?: return callback.onSuccess(null)
         if (st.activityComponent?.packageName == packageName) return callback.onSuccess(null)
         val form = Form.read(st)
-        android.util.Log.d("MyJournalFill", "fill request: site=${form?.domain} user=${form?.user != null} " +
-            "password=${form?.pass != null} open=${Session.isOpen()}")
         if (form == null) return callback.onSuccess(null)
         val store = Store(this)
         if (store.paired() == null || store.vault() == null) return callback.onSuccess(null)

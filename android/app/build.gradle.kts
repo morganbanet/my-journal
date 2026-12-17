@@ -18,8 +18,8 @@ android {
         applicationId = "app.myjournal.phone"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     signingConfigs {
@@ -34,6 +34,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".test"            // a test build sits beside the real app, with its own logins
+        }
         release {
             isMinifyEnabled = false
             if (signing.getProperty("storeFile") != null) signingConfig = signingConfigs.getByName("release")

@@ -52,7 +52,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.0.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.1.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +79,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.0_amd64.deb
+sudo apt install ./my-journal_1.3.1_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -193,14 +193,16 @@ With My Journal's extension in Chrome, Edge, Brave, Vivaldi, Chromium or Firefox
 
 ### Your phone (Android)
 
-The **My Journal** app for Android keeps a copy of your logins on your phone, kept up to date with your journal over your home Wi-Fi, both ways, and fills them in on websites in Firefox, Chrome and other browsers. It's drawn on the journal's paper, in whichever theme your journal wears.
+The **My Journal** app for Android keeps a copy of your logins on your phone, kept up to date with your journal over your home Wi-Fi, both ways, and fills them in on websites in Firefox, Chrome and other browsers. Its pages are laid out like the Passwords pages in the book, on the same ruled paper, in whichever theme your journal wears (or one you choose on the phone).
 
-**Installing it:** download `my-journal-phone-1.0.0.apk` from the [latest release](https://github.com/morganbanet/my-journal/releases/latest) on your phone and open it. Android asks you to allow installing apps from your browser the first time. It needs Android 11 or later. The app isn't in the Play Store.
+**Installing it:** in My Journal on your PC, open **Settings**, turn to the **This Journal** page and click **get the phone app** (under **Your phone**). Scan the QR code that comes up with your phone's camera: it downloads `my-journal-phone.apk` from the [latest release](https://github.com/morganbanet/my-journal/releases/latest) (you can also download it there yourself). Open the download to install it; Android asks you to allow installing apps from your browser the first time. It needs Android 11 or later. The app isn't in the Play Store.
 
 **Pairing it with your PC:** in My Journal on your PC, open **Settings**, turn to the **This Journal** page and click **pair a phone** (under **Your phone**). A QR code comes up. In the app, tap **Pair with your PC** and scan it. Your phone needs to be on the same Wi-Fi as your PC. The first time, **Windows asks whether My Journal may use the network**: choose **Allow** (private networks are enough), or the phone can't reach it. Then type your journal's password on the phone, once. After that your fingerprint or screen lock opens your logins there.
 
 - **Keeping in step:** whenever your phone is on the same Wi-Fi as your PC and My Journal is running there (in the tray is fine), the two swap changes: when you open the app, after you change something in it, and every few hours in the background. A login changed on both sides keeps whichever change was made last. A login deleted on either side is deleted on both. Away from home, the phone keeps its copy, and anything you change there goes to your PC next time you're home. The bottom of the app's list says when it was last **in step**: tap it to sync now.
-- **On the phone**, the list, groups and search work as on your PC. Tap a login to see it: **copy** the username or password (the password's cleared from the clipboard after 30 seconds), **show** it, or open its website. **+ add a login**, **edit** and **delete this login** change it here and on your PC. **lock** (top right) locks it straight away. It also locks by itself 5 minutes after you last used it.
+- **On the phone**, the list is in the same order as on your PC: each group under its heading (tap it to fold it away), logins without one last under **no group**, with **search** and **+ add a login** at the top. Tap a login for its page, laid out as in the book: **title**, **username** (**copy**), **password** (**show**, **copy**, **make a strong one**), **website** (**open**), **group** and **notes**. Change anything there and **save changes** keeps it, here and on your PC (**undo changes** puts it back; leaving with changes not saved asks first). **delete this login** deletes it on both. A new login starts with a strong password, like on your PC. Passwords copied are cleared from the clipboard after 30 seconds.
+- **Locking:** it locks whenever you leave the app (going home, to another app, or the screen going off), and 5 minutes after you last used it. **lock** (top right) locks it straight away.
+- **Theme:** **theme** at the bottom of the list: **As on** your PC (the one your journal wears), or **Classic**, **Rustic** or **Café** for the phone alone.
 - **Filling in logins:** in the app, tap **turn on autofill with My Journal** and choose it as your phone's autofill service. Then tap a sign-in box on a website and your logins for that site come up above the keyboard, or **Pick a login…** for any other. If the app is locked, the first row is **My Journal: tap to open your logins**. Firefox works straight away. **Chrome** and **Brave** also need **Autofill using another service** turned on in their own **Settings › Autofill services**.
 - **Safety:** on the phone, your logins stay sealed with your journal's password, exactly as your journal seals them. The key that opens them is kept by Android's keystore behind your fingerprint or screen lock, and the logins are only in memory while they're open. Your PC and phone talk only to each other: the QR code carries a secret only the two of them know, and every message between them is sealed with it. My Journal only listens on the network while a phone is paired. Nothing goes through the internet or anyone else's servers. The app is kept out of Android's cloud backups.
 - **Forgetting a phone:** **forget a phone** under **Your phone** in Settings stops it syncing (it keeps the copy it has: uninstall the app there to remove it). If your journal's password changes, the phone asks for the new one the next time it syncs.
@@ -230,7 +232,7 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 - **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.
 - **Volume**: the typing sounds and the page turn sound each have their own slider, next to their switch. You hear a key or a page as you slide it. A sound's slider fades while that sound is off, and you can still set it then. The sticky-note and shopping-list sounds follow the page turn's volume (the shopping list's is off when the page turn sound is).
 
-The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Its **Backups** section has **export a backup** and **import a backup** (see below), and **Your phone** has **pair a phone** (see **Your phone (Android)** above).
+The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Its **Backups** section has **export a backup** and **import a backup** (see below), and **Your phone** has **get the phone app** and **pair a phone** (see **Your phone (Android)** above).
 
 ## Your data
 

@@ -11,7 +11,7 @@ Plain Kotlin and Android's own APIs (no AndroidX). The only library is Google's 
 | `Sync.kt` | finding your PC on the Wi-Fi and syncing with it; the background sync job |
 | `Sites.kt` | which logins are for which website (the same rules as the browser extension) |
 | `Autofill.kt`, `FillActivities.kt` | the autofill service, and its unlock and **Pick a login…** pages |
-| `Page.kt`, `MainActivity.kt`, `Look.kt` | the app's pages, drawn on the journal's paper |
+| `Page.kt`, `MainActivity.kt`, `Look.kt` | the app's pages, laid out on ruled paper like the journal's Passwords pages, in its three themes |
 
 ## Building it
 
@@ -26,6 +26,8 @@ Then, in this folder:
 ```
 gradle testDebugUnitTest assembleRelease
 ```
+
+A debug build installs as a separate app, **My Journal test** (`app.myjournal.phone.test`), beside the real one, with its own logins and pairing.
 
 The unit tests check that the phone reads and writes exactly what the journal on your PC does (scrypt, the sealed logins, the messages), using vectors made by `journal.pyw`.
 

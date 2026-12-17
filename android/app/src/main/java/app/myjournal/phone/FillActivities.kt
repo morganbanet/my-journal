@@ -49,16 +49,18 @@ class PickActivity : PageActivity() {
         val domain = intent.getStringExtra(DOMAIN).orEmpty()
         heading("Pick a login", if (domain.isNotEmpty()) "for $domain" else null)
         val f = Look.field(this, "search…")
-        add(f, 10)
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        add(list, 6)
+        add(Look.row(this, Glass(this), Look.wide(f), gap = 10))
+        val at = body.childCount
+        var count = 0
         fun fill(q: String) {
-            list.removeAllViews()
+            repeat(count) { body.removeViewAt(at) }
             val qs = q.trim().lowercase()
-            Session.entries.filter { e -> qs.isEmpty() || listOf("site", "user", "url", "group").any { e.optString(it).lowercase().contains(qs) } }
-                .sortedBy { Sites.title(it).lowercase() }
-                .forEach { e -> list.addView(row(e)) }
-            if (list.childCount == 0) list.addView(Look.small(this, "Nothing matches."))
+            val rows = Session.entries.filter { e -> qs.isEmpty() || listOf("site", "user", "url", "group").any { e.optString(it).lowercase().contains(qs) } }
+                .sortedBy { it.optString("site").trim().lowercase().ifEmpty { "\uffff" } }
+                .map { row(it) }
+                .ifEmpty { listOf(Look.small(this, "no matches")) }
+            rows.forEachIndexed { i, v -> body.addView(v, at + i, Sheet.LP(indent = if (v is LinearLayout) Look.dpi(this, -6) else 0)) }
+            count = rows.size
         }
         f.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -68,13 +70,14 @@ class PickActivity : PageActivity() {
         fill("")
     }
 
-    private fun row(e: JSONObject): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(0, Look.dpi(context, 8), 0, Look.dpi(context, 8))
-        addView(Look.text(context, Sites.title(e), 20f))
-        e.optString("user").takeIf { it.isNotBlank() }?.let { addView(Look.small(context, it)) }
-        isClickable = true
-        setOnClickListener { pick(e) }
+    /** A login: its title, and its username pencilled at the right, as in the list. */
+    private fun row(e: JSONObject): View {
+        val site = e.optString("site").trim()
+        val title = Look.wide(Look.one(this, site.ifEmpty { Sites.title(e) }, Look.BIG, Look.p.ink))
+        val user = Look.one(this, e.optString("user").trim(), Look.SMALL, Look.p.pencil).apply {
+            maxWidth = (resources.displayMetrics.widthPixels * .42f).toInt()
+        }
+        return Look.tappable(this, Look.row(this, title, user, gap = 12)) { pick(e) }
     }
 
     private fun pick(e: JSONObject) {
