@@ -2,6 +2,7 @@
 // Classic: a cream card with a fine double border, held by a gold paper clip.
 // Rustic:  a torn scrap of parchment, pinned by a brass tack.
 // Café:    a stitched card stuck down with washi tape.
+// Modern:  a flat dark card with rounded corners, in a clean app font.
 // The app sends the colours (theme) with each answer; until then, Classic's.
 (() => {
   const CLASSIC = {
@@ -33,22 +34,24 @@
 
   function css(th) {
     const T = Object.assign({}, CLASSIC, th || {});
-    const cafe = T.kind === "cafe", rustic = T.kind === "rustic";
-    const r = cafe ? "8px" : "4px";
+    const cafe = T.kind === "cafe", rustic = T.kind === "rustic", modern = T.kind === "modern";
+    const r = cafe || modern ? "8px" : "4px";
+    const hand = modern ? `"Segoe UI Variable Text", "Segoe UI", "Noto Sans", Ubuntu, Cantarell, sans-serif`
+                        : `"Ink Free", "Segoe Print", "Comic Sans MS", cursive`;
     return `
-      .mj { color: ${rgba(T.ink, .86)}; font: 17px/1.4 "Ink Free", "Segoe Print", "Comic Sans MS", cursive;
+      .mj { color: ${rgba(T.ink, .86)}; font: ${modern ? "14px/1.5" : "17px/1.4"} ${hand};
         -webkit-font-smoothing: antialiased; box-sizing: border-box; text-align: left; }
       .mj *, .mj *::before, .mj *::after { box-sizing: border-box; }
       .mj .paper { position: relative; padding: 26px 28px 20px; }
-      .mj .title { font-family: "${T.head}", "Segoe Script", cursive; font-weight: ${T.head_bold ? 700 : 400};
-        font-size: ${cafe ? 21 : 23}px; line-height: 1.25; color: ${T.ink}; margin: 0 26px 10px 0; }
+      .mj .title { font-family: "${T.head}", ${modern ? hand : `"Segoe Script", cursive`}; font-weight: ${T.head_bold ? (modern ? 600 : 700) : 400};
+        font-size: ${modern ? 18 : cafe ? 21 : 23}px; line-height: 1.25; color: ${T.ink}; margin: 0 26px 10px 0; }
       .mj .text { margin: 0 0 14px; }
       .mj .small { font-size: 14px; color: ${T.pencil}; }
       .mj button { font: inherit; color: inherit; }
       .mj .btn { font-size: 16px; line-height: 1.2; padding: 5px 16px; border-radius: ${r}; cursor: pointer;
         background: transparent; color: ${T.ink}; border: 1.2px solid ${rgba(T.ink, .35)}; }
       .mj .btn:hover, .mj .btn:focus-visible { background: ${rgba(T.ink, .09)}; border-color: ${rgba(T.ink, .6)}; outline: none; }
-      .mj .btn.main { background: ${T.red}; border-color: ${T.red_edge}; color: ${T.paper_light}; }
+      .mj .btn.main { background: ${T.red}; border-color: ${T.red_edge}; color: ${modern ? "#1b1408" : T.paper_light}; }
       .mj .btn.main:hover, .mj .btn.main:focus-visible { background: ${T.red_hot}; }
       .mj .row { display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
       .mj .login { display: block; width: 100%; text-align: left; margin: 0 0 8px; padding: 6px 14px; cursor: pointer;
@@ -81,6 +84,7 @@
       .mj.rustic .paper { background: radial-gradient(ellipse 80% 85% at 50% 42%, ${T.light} 0%, ${T.paper} 65%, ${T.dark} 100%);
         box-shadow: inset 0 0 22px 6px ${rgba(T.edge, .85)}, inset 0 0 0 600px ${rgba(T.dark, .1)}; }
       .mj.cafe .paper { background: linear-gradient(${T.top}, ${T.bottom}); border-radius: 4px; }
+      .mj.modern .paper { background: ${T.paper}; border-radius: 14px; border: 1px solid ${T.edge || "#2f2c28"}; }
       .mj.cafe .paper::before { content: ""; position: absolute; inset: 6px; border: 1.1px dashed ${rgba(T.border, .6)};
         border-radius: 3px; pointer-events: none; }
 
@@ -91,7 +95,7 @@
       .card.out { transform: translateX(calc(100% + 40px)); opacity: 0; }
       @keyframes mj-in { from { opacity: 0; transform: translateX(calc(100% + 40px)); } }
       @media (prefers-reduced-motion: reduce) { .card { animation: none; transition: none; } }
-      .card.classic .paper, .card.cafe .paper { box-shadow: 0 10px 28px rgba(0, 0, 0, .3), 0 2px 6px rgba(0, 0, 0, .18); }
+      .card.classic .paper, .card.cafe .paper, .card.modern .paper { box-shadow: 0 10px 28px rgba(0, 0, 0, .3), 0 2px 6px rgba(0, 0, 0, .18); }
       .card.rustic { filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .35)); }
       .card.rustic .paper { clip-path: ${tornEdge()}; padding-top: 30px; }
 
@@ -114,7 +118,9 @@
   // the clip, tack or tape that holds the paper, as in the app
   function decorate(holder, th) {
     const T = Object.assign({}, CLASSIC, th || {});
-    if (T.kind === "rustic") {
+    if (T.kind === "modern") {
+      return;                                            // nothing holds it down: it's not paper
+    } else if (T.kind === "rustic") {
       const t = document.createElement("div");
       t.className = "tack";
       holder.prepend(t);

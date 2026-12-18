@@ -32,7 +32,8 @@ data class Palette(val key: String, val name: String, val blurb: String,
               val paper: Int, val paperLight: Int, val paperShade: Int, val aged: Int,
               val rule: Int, val margin: Int, val ink: Int, val pencil: Int, val faint: Int, val red: Int,
               val select: Int, val tabs: List<Int>, val torn: Boolean = false, val cafe: Boolean = false,
-              val dark: Boolean = false)
+              val dark: Boolean = false, val modern: Boolean = false, val line: Int = 0, val onAccent: Int = 0,
+              val danger: Int = 0)
 
 object Look {
     private fun c(s: String) = Color.parseColor(s)
@@ -51,13 +52,21 @@ object Look {
             c("#a8794c"), c("#8c6238"), c("#c49a69"), c("#ead6b4"),
             c("#fbf4e6"), c("#fffaf1"), c("#dcc7a8"), c("#cdb08a"),
             c("#e0cdb2"), c("#cf8f78"), c("#3b2a22"), c("#8d7462"), c("#c7b29b"), c("#b4553f"), c("#f1dfc4"),
-            listOf(c("#d08c6e"), c("#8ea77f"), c("#dcab55"), c("#ad8fb3"), c("#8fa3bf")), cafe = true))
+            listOf(c("#d08c6e"), c("#8ea77f"), c("#dcab55"), c("#ad8fb3"), c("#8fa3bf")), cafe = true),
+        // A desktop app's look: warm dark greys (window, panels, raised, lines), one amber accent
+        Palette("modern", "Modern", "warm dark panels, an amber accent",
+            c("#121110"), c("#121110"), c("#24221f"), c("#2f2c28"),
+            c("#1a1917"), c("#24221f"), c("#161513"), c("#000000"),
+            c("#2f2c28"), c("#00000000"), c("#ece7dd"), c("#9a948a"), c("#6c675f"), c("#f0b95c"), c("#3d3526"),
+            List(5) { c("#f0b95c") }, dark = true, modern = true, line = c("#2f2c28"), onAccent = c("#1b1408"),
+            danger = c("#ff7a6b")))
 
     fun theme(key: String?) = THEMES.firstOrNull { it.key == key } ?: THEMES[0]
 
     /** Each theme's dark pages: matte black, cover and paper, written on in soft white; the theme keeps its own
      *  touches (Rustic's torn edges, the Café's tape, and each one's coloured ink and stitching). */
     fun dark(t: Palette): Palette {
+        if (t.modern) return t                            // (Modern is dark already)
         val red = when (t.key) { "rustic" -> c("#d07a5e"); "cafe" -> c("#dc8b70"); else -> c("#e0707a") }
         return t.copy(leather = c("#121212"), leatherDark = c("#080808"), leatherLight = c("#1b1b1b"),
             stitch = shade(t.stitch, .7f),
@@ -81,22 +90,30 @@ object Look {
     lateinit var hand: Typeface
     lateinit var script: Typeface
     lateinit var serif: Typeface
+    lateinit var semi: Typeface                   // (Modern's headings and buttons)
+    private lateinit var book: Triple<Typeface, Typeface, Typeface>
     private var ready = false
 
     /** The theme: the one chosen on this phone, or else your PC's. */
     fun init(ctx: Context) {
         if (!ready) {
-            hand = ctx.resources.getFont(R.font.patrick_hand)
-            script = ctx.resources.getFont(R.font.dancing_script)
-            serif = ctx.resources.getFont(R.font.gelasio_italic)
+            book = Triple(ctx.resources.getFont(R.font.patrick_hand), ctx.resources.getFont(R.font.dancing_script),
+                ctx.resources.getFont(R.font.gelasio_italic))
             ready = true
         }
         val s = Store(ctx)
         val st = s.state()
         val t = theme(st.optString("theme").ifEmpty { null } ?: s.paired()?.theme)
         p = if (isDark(ctx, st.optString("dark"))) dark(t) else t
-        ruled = st.optBoolean("ruled", true)
-        marginLine = st.optBoolean("margin", true)
+        if (p.modern) {                               // a clean app font, not handwriting
+            hand = Typeface.create("sans-serif", Typeface.NORMAL)
+            semi = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 600, false)
+            script = semi; serif = hand
+        } else {
+            hand = book.first; script = book.second; serif = book.third; semi = hand
+        }
+        ruled = st.optBoolean("ruled", true) && !p.modern
+        marginLine = st.optBoolean("margin", true) && !p.modern
     }
 
     fun dp(ctx: Context, v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics)
@@ -106,8 +123,8 @@ object Look {
     fun line(ctx: Context) = dpi(ctx, 38)
     fun lift(ctx: Context) = dpi(ctx, 9)
 
-    const val BIG = 20f          // the journal's hand
-    const val SMALL = 15.5f      // ...and its smaller hand, for labels and pencilled notes
+    val BIG get() = if (p.modern) 16f else 20f           // the journal's hand (Modern: body text)
+    val SMALL get() = if (p.modern) 14f else 15.5f       // ...and its smaller hand, for labels and pencilled notes
 
     // ---------------------------------------------------------------- pieces
     fun text(ctx: Context, s: CharSequence, sp: Float = BIG, color: Int = p.ink, font: Typeface = hand) =
@@ -118,7 +135,7 @@ object Look {
 
     /** Writing that runs over several ruled lines, each line on a rule. */
     fun lines(ctx: Context, s: CharSequence, sp: Float = SMALL, color: Int = p.pencil) = text(ctx, s, sp, color).apply {
-        lineHeight = line(ctx)
+        lineHeight = if (p.modern) dpi(ctx, (sp * 1.5f).toInt()) else line(ctx)     // (Modern: no lines to sit on)
     }
 
     /** One line of writing, cut short with … if it's too long. */
@@ -126,10 +143,14 @@ object Look {
         maxLines = 1; ellipsize = TextUtils.TruncateAt.END
     }
 
-    fun title(ctx: Context, s: String) = text(ctx, s, 40f, p.ink, script).apply {
+    fun title(ctx: Context, s: String) = text(ctx, s, if (p.modern) 24f else 40f, p.ink, script).apply {
         maxLines = 1; ellipsize = TextUtils.TruncateAt.END; includeFontPadding = true
     }
-    fun subtitle(ctx: Context, s: String) = text(ctx, s, 14.5f, p.pencil, serif)
+    fun subtitle(ctx: Context, s: String) = text(ctx, s, if (p.modern) 13.5f else 14.5f, p.pencil, serif)
+
+    /** A group's name: written, or in Modern, small capitals. */
+    fun head(ctx: Context, s: String) = if (!p.modern) text(ctx, s) else
+        text(ctx, s.uppercase(), 12f, p.faint, semi).apply { letterSpacing = .08f }
     fun small(ctx: Context, s: CharSequence, color: Int = p.pencil) = text(ctx, s, SMALL, color)
 
     private fun ripple(color: Int) =
@@ -147,7 +168,8 @@ object Look {
         minOf(255, (Color.blue(c) * f).toInt()))
 
     /** A flat button: red for the main thing, outlined ink for the rest (a shade darker while held). */
-    fun button(ctx: Context, s: String, main: Boolean = true, onTap: () -> Unit) = TextView(ctx).apply {
+    fun button(ctx: Context, s: String, main: Boolean = true, onTap: () -> Unit) = if (p.modern) modernButton(ctx, s, main, onTap)
+    else TextView(ctx).apply {
         text = s; textSize = 19f; typeface = hand; gravity = Gravity.CENTER; includeFontPadding = false
         setTextColor(if (main) (if (p.dark) c("#fff6ea") else p.paperLight) else p.ink)
         val r = dp(ctx, if (p.cafe) 9f else 5f)
@@ -160,6 +182,27 @@ object Look {
         val h = dpi(ctx, 7); val w = dpi(ctx, 20)
         setPadding(w, h, w, h)
         minWidth = dpi(ctx, 92)
+        isClickable = true; isFocusable = true
+        setOnClickListener { onTap() }
+    }
+
+    /** buttons: the main one filled with the accent (red when it deletes or removes something),
+     *  the rest outlined. */
+    private val DANGER = setOf("delete", "remove", "clear", "forget", "replace", "unpair")
+    private fun modernButton(ctx: Context, s: String, main: Boolean, onTap: () -> Unit) = TextView(ctx).apply {
+        text = s; textSize = 15f; gravity = Gravity.CENTER; includeFontPadding = false
+        val danger = main && s.substringBefore(' ').lowercase() in DANGER
+        typeface = if (main) semi else hand
+        setTextColor(if (!main) p.ink else if (danger) c("#2b0c07") else p.onAccent)
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(ctx, 8f)
+            if (main) setColor(if (danger) p.danger else p.red)
+            else { setColor(Color.TRANSPARENT); setStroke(dpi(ctx, 1), p.line) }
+        }
+        background = RippleDrawable(ColorStateList.valueOf(if (main) withAlpha(Color.BLACK, 50) else p.leatherLight), bg, null)
+        val h = dpi(ctx, 9); val w = dpi(ctx, 18)
+        setPadding(w, h, w, h)
+        minWidth = dpi(ctx, 88)
         isClickable = true; isFocusable = true
         setOnClickListener { onTap() }
     }
@@ -213,8 +256,8 @@ object Look {
         setPadding(dpi(ctx, 6), max(0, (line(ctx) - lift(ctx) - asc).toInt() - dpi(ctx, 3)), dpi(ctx, 6), lift(ctx) - dpi(ctx, 2))
         isClickable = true; isFocusable = true
         setOnClickListener { onTap() }
-        background = RippleDrawable(ColorStateList.valueOf(p.select), null,
-            GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(ctx, 4f) })
+        background = RippleDrawable(ColorStateList.valueOf(if (p.modern) p.leatherLight else p.select), null,
+            GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(ctx, if (p.modern) 8f else 4f) })
     }
 }
 
@@ -307,6 +350,18 @@ class PageBackground(private val ctx: Context) : android.graphics.drawable.Drawa
         val p = Look.p
         val b = bounds
         val w = b.width().toFloat(); val h = b.height().toFloat()
+        if (p.modern) {                                    // Modern: the window, and the page a panel on it, with a fine line
+            c.drawColor(p.leather)
+            val m = d(8f)
+            val r = RectF(m, top + m, w - m, h - m)
+            paint.style = Paint.Style.FILL; paint.color = p.paper
+            c.drawRoundRect(r, d(12f), d(12f), paint)
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = d(1f); paint.color = p.line
+            r.inset(d(.5f), d(.5f))
+            c.drawRoundRect(r, d(12f), d(12f), paint)
+            paint.style = Paint.Style.FILL
+            return
+        }
         // the cover
         paint.color = Color.BLACK                          // (opaque: a shader is drawn at the paint's own alpha)
         paint.shader = LinearGradient(0f, 0f, w, h, p.leatherLight, p.leatherDark, Shader.TileMode.CLAMP)
@@ -431,6 +486,16 @@ class Arrow(ctx: Context, private val open: Boolean, private val color: Int) : V
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(d.toInt(), d.toInt())
     override fun onDraw(c: Canvas) {
         paint.color = color
+        if (Look.p.modern) {                               // Modern: a chevron, a modern app's
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = d * .15f
+            paint.strokeCap = Paint.Cap.ROUND; paint.strokeJoin = Paint.Join.ROUND
+            val ch = Path()
+            if (open) { ch.moveTo(d * .15f, d * .35f); ch.lineTo(d / 2, d * .7f); ch.lineTo(d * .85f, d * .35f) }
+            else { ch.moveTo(d * .35f, d * .15f); ch.lineTo(d * .7f, d / 2); ch.lineTo(d * .35f, d * .85f) }
+            c.drawPath(ch, paint)
+            return
+        }
+        paint.style = Paint.Style.FILL
         val path = Path()
         if (open) { path.moveTo(0f, d * .2f); path.lineTo(d, d * .2f); path.lineTo(d / 2, d * .85f) }
         else { path.moveTo(d * .2f, 0f); path.lineTo(d * .85f, d / 2); path.lineTo(d * .2f, d) }
@@ -451,13 +516,17 @@ object Ask {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, Look.dpi(act, 18), pad, Look.dpi(act, 16))
             background = GradientDrawable().apply {
-                setColor(p.paperLight); cornerRadius = Look.dp(act, if (p.cafe) 10f else 4f)
-                setStroke(Look.dpi(act, 1), Look.withAlpha(p.paperShade, 255))
+                if (p.modern) { setColor(p.paper); cornerRadius = Look.dp(act, 14f); setStroke(Look.dpi(act, 1), p.line) }
+                else {
+                    setColor(p.paperLight); cornerRadius = Look.dp(act, if (p.cafe) 10f else 4f)
+                    setStroke(Look.dpi(act, 1), Look.withAlpha(p.paperShade, 255))
+                }
             }
             elevation = Look.dp(act, 10f)
         }
-        box.addView(Look.text(act, title, 30f, p.ink, Look.script))
-        box.addView(Look.text(act, words, 18f, p.ink).apply { setLineSpacing(0f, 1.1f); setPadding(0, Look.dpi(act, 8), 0, Look.dpi(act, 18)) })
+        box.addView(Look.text(act, title, if (p.modern) 18f else 30f, p.ink, Look.script))
+        box.addView(Look.text(act, words, if (p.modern) 15f else 18f, if (p.modern) p.pencil else p.ink).apply {
+            setLineSpacing(0f, if (p.modern) 1.3f else 1.1f); setPadding(0, Look.dpi(act, 8), 0, Look.dpi(act, 18)) })
         val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
         answers.forEachIndexed { i, (label, act2) ->
             val b = Look.button(act, label, main = i == 0) { d.dismiss(); act2() }.apply { minWidth = 0 }
@@ -481,6 +550,18 @@ class Tick(ctx: Context, var on: Boolean) : View(ctx) {
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(d.toInt(), d.toInt())
     override fun onDraw(c: Canvas) {
         val p = Look.p
+        if (p.modern) {                                    // rounded; filled with the accent, a dark tick, when on
+            val r = RectF(1f, 1f, d - 1, d - 1)
+            paint.strokeCap = Paint.Cap.ROUND; paint.strokeJoin = Paint.Join.ROUND
+            if (on) { paint.style = Paint.Style.FILL; paint.color = p.red; c.drawRoundRect(r, d * .28f, d * .28f, paint) }
+            else { paint.style = Paint.Style.STROKE; paint.strokeWidth = d * .08f; paint.color = p.pencil; c.drawRoundRect(r, d * .28f, d * .28f, paint) }
+            if (on) {
+                paint.style = Paint.Style.STROKE; paint.color = p.onAccent; paint.strokeWidth = d * .12f
+                val path = Path(); path.moveTo(d * .26f, d * .52f); path.lineTo(d * .44f, d * .7f); path.lineTo(d * .76f, d * .32f)
+                c.drawPath(path, paint)
+            }
+            return
+        }
         paint.style = Paint.Style.FILL; paint.color = p.paperLight
         c.drawRoundRect(RectF(1f, 1f, d - 1, d - 1), d * .15f, d * .15f, paint)
         paint.style = Paint.Style.STROKE; paint.strokeWidth = d * .08f; paint.color = p.pencil
@@ -500,8 +581,9 @@ fun chip(ctx: Context, label: String, chosen: Boolean, onTap: () -> Unit) = Look
     val h = Look.dpi(ctx, 3); val w = Look.dpi(ctx, 9)
     setPadding(w, h, w, h)
     background = GradientDrawable().apply {
-        cornerRadius = Look.dp(ctx, 5f)
-        if (chosen) { setColor(Look.p.select); setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.ink, 90)) }
+        cornerRadius = Look.dp(ctx, if (Look.p.modern) 8f else 5f)
+        if (Look.p.modern) { setColor(if (chosen) Look.p.leatherLight else Color.TRANSPARENT); setStroke(Look.dpi(ctx, 1), Look.p.line) }
+        else if (chosen) { setColor(Look.p.select); setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.ink, 90)) }
         else setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.pencil, 90))
     }
     isClickable = true; isFocusable = true

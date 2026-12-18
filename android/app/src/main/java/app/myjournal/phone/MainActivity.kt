@@ -279,9 +279,12 @@ class MainActivity : PageActivity() {
         for ((key, members) in shown.groupBy { groupKey(it) }) {
             val open = searching || key !in closed
             val name = if (key.isEmpty()) "no group" else names[key] ?: key
-            val arrow = Arrow(this, open, if (key.isEmpty()) Look.p.pencil else Look.p.red)
-            val label = Look.one(this, name, Look.BIG, if (key.isEmpty()) Look.p.pencil else Look.p.ink)
-            val row = Look.row(this, arrow, label, Look.small(this, members.size.toString()), gap = 8)
+            val m = Look.p.modern                          // (Modern: a chevron and SMALL CAPITALS)
+            val arrow = Arrow(this, open, if (m) Look.p.faint else if (key.isEmpty()) Look.p.pencil else Look.p.red)
+            val label = if (m) Look.head(this, name).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+                else Look.one(this, name, Look.BIG, if (key.isEmpty()) Look.p.pencil else Look.p.ink)
+            val count = if (m) Look.text(this, members.size.toString(), 12f, Look.p.faint) else Look.small(this, members.size.toString())
+            val row = Look.row(this, arrow, label, count, gap = 8)
             out.add(Look.tappable(this, row) {
                 if (!searching) { if (key in closed) closed.remove(key) else closed.add(key); showList(keepScroll = true) }
             }.apply { layoutParams = Sheet.LP(indent = Look.dpi(this@MainActivity, -6)) })
@@ -554,24 +557,29 @@ class MainActivity : PageActivity() {
     }
 
     // ---------------------------------------------------------------- the theme
-    /** Classic, Rustic or Café, as in the journal's Settings: your PC's until you choose one here. */
+    /** Classic, Rustic, Café or Modern, as in the journal's Settings: your PC's until you choose one here. */
     private fun showThemes() {
         screen = Screen.THEME
         clear()
         heading("Theme", "how your pages look", back = allLogins())
         val chosen = store.state().optString("theme")
         val pc = store.paired()?.theme ?: "classic"
+        val sel = if (Look.p.modern) Look.p.leatherLight else Look.withAlpha(Look.p.select, 170)
         fun pick(key: String) { store.setState { it.put("theme", key) }; Look.init(this); root.invalidate(); showThemes() }
         fun option(name: String, blurb: String, on: Boolean, key: String) {
             val row = Look.row(this, Look.text(this, name, Look.BIG, Look.p.ink), Look.wide(Look.one(this, blurb, Look.SMALL, Look.p.pencil)), gap = 14)
             add(Look.tappable(this, row) { pick(key) }.apply {
                 if (on) background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(Look.withAlpha(Look.p.select, 170)); cornerRadius = Look.dp(context, 4f)
+                    setColor(sel); cornerRadius = Look.dp(context, if (Look.p.modern) 8f else 4f)
                 }
             }, indent = -6)
         }
         option("As on ${pcName()}", Look.theme(pc).name, chosen.isEmpty(), "")
         for (t in Look.THEMES) option(t.name, t.blurb, chosen == t.key, t.key)
+        if (Look.p.modern) {                               // (Modern is always dark, with no lines to choose)
+            add(Look.small(this, "Modern is always dark, without ruled lines."), skip = 1)
+            return
+        }
         // dark pages: as your phone is (its dark theme), always, or never
         val dark = store.state().optString("dark")
         add(Look.text(this, "Dark pages"), skip = 1)
@@ -581,7 +589,7 @@ class MainActivity : PageActivity() {
                 store.setState { it.put("dark", value) }; Look.init(this); root.invalidate(); showThemes()
             }.apply {
                 if (dark == value) background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(Look.withAlpha(Look.p.select, 170)); cornerRadius = Look.dp(context, 4f)
+                    setColor(sel); cornerRadius = Look.dp(context, if (Look.p.modern) 8f else 4f)
                 }
             }, indent = -6)
         }

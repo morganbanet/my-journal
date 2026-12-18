@@ -11,6 +11,10 @@ anti-aliased edges and text. Pages turn with a smooth 60fps animation.
 | --- | --- |
 | ![Rustic theme](docs/screenshots/journal-rustic.png) | ![Café theme](docs/screenshots/journal-cafe.png) |
 
+Or, if you'd rather it didn't look like a book at all, the **Modern** theme: warm dark panels with an amber accent, in the style of a desktop app.
+
+![The journal in the Modern theme](docs/screenshots/journal-modern.png)
+
 | To-Do | Passwords |
 | --- | --- |
 | ![To-Do list](docs/screenshots/todo-classic.png) | ![Passwords](docs/screenshots/passwords-classic.png) |
@@ -52,7 +56,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.5.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.6.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +83,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.5_amd64.deb
+sudo apt install ./my-journal_1.3.6_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -112,7 +116,7 @@ It makes `installer/Output/my-journal_<version>_amd64.deb`.
   - Nothing typed lists your latest pages. Use the arrow keys and Enter, or click.
 - **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
 - **Turn pages**: click the curled corner at the bottom of a page, press Page Up / Page Down, or use the scroll wheel (down for the next pages, up for the ones before), anywhere over the book. Scroll slowly and each notch turns one spread; flick the wheel and the pages riffle through, the faster you scroll the further they go. A flick forwards from earlier pages stops at today (scroll on to carry on past it), and scrolling the other way stops a flick.
-- **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme) always takes you back to today's page, from anywhere in the book.
+- **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme; the **Today** button at the top in Modern) always takes you back to today's page, from anywhere in the book.
 - **Tabs**: the coloured tabs on the right side switch between **Journal**, **To-Do**, **Sticky Notes** and **Settings**.
 - **Move the book**: drag it by the leather cover. Right-click the cover for more options.
 - **Minimize / close**: the two small brass buttons in the top-right corner of the cover. Closing the book doesn't quit the app: it keeps running in the system tray (see below).
@@ -140,7 +144,7 @@ The To-Do page has two lists: **Today** and **Soon**, each with its own "add a t
 
 On the Sticky Notes pages, click a coloured pad to stick a new note on your desktop. `Ctrl+N` also makes one.
 
-- Notes match the journal's theme: a crisp card held by a gold paper clip in Classic, a torn scrap of parchment held by a brass tack in Rustic, and a stitched card stuck down with washi tape in Café. They change when you switch theme.
+- Notes match the journal's theme: a crisp card held by a gold paper clip in Classic, a torn scrap of parchment held by a brass tack in Rustic, and a stitched card stuck down with washi tape in Café, and a flat dark card in Modern, with a fine line round it. They change when you switch theme.
 - Drag a note by its top bar and resize it from the bottom-right corner.
 - The buttons along the top: **+** makes a new note, the pin keeps a note above other windows, the coloured dots change its colour, **—** tucks it away and **×** deletes it.
 - Under **Your Notes**, **show all** and **hide all** put every note on your desktop or tuck them all away. **delete all** removes every note, including tucked-away ones, after asking you to confirm.
@@ -169,7 +173,7 @@ The **Passwords** tab keeps your logins: title, username, password, website, gro
 
 ### Filling logins in your browser
 
-With My Journal's extension in Chrome, Edge, Brave, Vivaldi, Chromium or Firefox, signing in to a site you've saved a login for brings up a **My Journal** card, which slides in at the top right of the page: **Fill in your login?** Click your username and it fills in the username and password. The card is drawn on the same note paper as the journal's own boxes, in whichever theme the journal is wearing (Classic's paper clip, Rustic's torn parchment and brass tack, the Café's washi tape).
+With My Journal's extension in Chrome, Edge, Brave, Vivaldi, Chromium or Firefox, signing in to a site you've saved a login for brings up a **My Journal** card, which slides in at the top right of the page: **Fill in your login?** Click your username and it fills in the username and password. The card is drawn on the same note paper as the journal's own boxes, in whichever theme the journal is wearing (Classic's paper clip, Rustic's torn parchment and brass tack, the Café's washi tape, or Modern's flat dark card). After switching to or from Modern, reload the extension in your browser once to get its card.
 
 **Setting it up:** on the Passwords tab, choose **fill logins in your browser**, then the browser you want (My Journal lists the ones on your computer) and **Open** it. The browser opens at its extensions page, with what to pick already copied for you:
 - **Chrome, Edge, Brave, Vivaldi or Chromium** (once): turn on **Developer mode** (top right; on the left in Edge), click **Load unpacked**, paste into the folder box and choose **Select Folder**. The extension isn't in the browsers' web stores, so it's added this way. The browser may remind you that developer-mode extensions are on; that's expected.
@@ -202,7 +206,7 @@ The **My Journal** app for Android keeps a copy of your logins on your phone, ke
 - **Keeping in step:** whenever your phone is on the same Wi-Fi as your PC and My Journal is running there (in the tray is fine), the two swap changes: when you open the app, after you change something in it, and every few hours in the background. A login changed on both sides before they caught up is put together field by field: change the password on your phone and the notes on your PC, and it keeps both. Only a field changed on both sides keeps whichever change was made last. A login deleted on either side is deleted on both. Away from home, the phone keeps its copy, and anything you change there goes to your PC next time you're home. The bottom of the app's list says when it was last **in step**: tap it to sync now.
 - **On the phone**, the list is in the same order as on your PC: each group under its heading (tap it to fold it away), logins without one last under **no group**, with **search**, **+ add a login** and **make a strong password** (the password maker, as on your PC: a password or passphrase with the same choices, kept for next time) at the top. Tap a login for its page, laid out as in the book: **title**, **username** (**copy**), **password** (**show**, **copy**, **make a strong one**: a new one in its place, asking first if there's one there, kept only when you save), **website** (**open**), **group** and **notes**. Change anything there and **save changes** keeps it, here and on your PC (**undo changes** puts it back; leaving with changes not saved asks first). **delete this login** deletes it on both. A new login starts with a strong password, like on your PC. Passwords copied are cleared from the clipboard after 30 seconds.
 - **Locking:** it locks whenever you leave the app (going home, to another app, or the screen going off), and 5 minutes after you last used it. **lock** (top right) locks it straight away.
-- **Theme:** **theme** at the bottom of the list: **As on** your PC (the one your journal wears), or **Classic**, **Rustic** or **Café** for the phone alone. **Dark pages** turns them matte black, with soft white writing (each theme keeping its own coloured ink, torn edges or washi tape): **As on your phone** (dark when your phone's dark theme is on), **Always** or **Never**. **Ruled lines** and **Margin line** turn the page's lines on or off.
+- **Theme:** **theme** at the bottom of the list: **As on** your PC (the one your journal wears), or **Classic**, **Rustic**, **Café** or **Modern** for the phone alone. **Dark pages** turns them matte black, with soft white writing (each theme keeping its own coloured ink, torn edges or washi tape): **As on your phone** (dark when your phone's dark theme is on), **Always** or **Never**. **Ruled lines** and **Margin line** turn the page's lines on or off. Modern is always dark, with no lines, so it hides those choices.
 - **Filling in logins:** in the app, tap **turn on autofill with My Journal** and choose it as your phone's autofill service. Then tap a sign-in box on a website and your logins for that site come up above the keyboard, or **Pick a login…** for any other. If the app is locked, the first row is **My Journal: tap to open your logins**. Firefox works straight away. **Chrome** and **Brave** also need **Autofill using another service** turned on in their own **Settings › Autofill services**.
 - **Safety:** on the phone, your logins stay sealed with your journal's password, exactly as your journal seals them. The key that opens them is kept by Android's keystore behind your fingerprint or screen lock, and the logins are only in memory while they're open. Your PC and phone talk only to each other: the QR code carries a secret only the two of them know, and every message between them is sealed with it. My Journal only listens on the network while a phone is paired. Nothing goes through the internet or anyone else's servers. The app is kept out of Android's cloud backups.
 - **Forgetting a phone:** **forget a phone** under **Your phone** in Settings stops it syncing (it keeps the copy it has: uninstall the app there to remove it). If your journal's password changes, the phone asks for the new one the next time it syncs.
@@ -222,8 +226,8 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 
 ### Settings
 
-- **Theme**: *Classic* (the default: chestnut leather, neat cream pages), *Rustic* (worn leather, torn parchment) or *Café* (a kraft cover with a cloth spine and copper corners, pages held down with washi tape, a coffee cup on the title page and a tea-bag tag for a bookmark).
-- **Ruled lines** and **Margin line**: turn the lines on the pages on or off.
+- **Theme**: *Classic* (the default: chestnut leather, neat cream pages), *Rustic* (worn leather, torn parchment), *Café* (a kraft cover with a cloth spine and copper corners, pages held down with washi tape, a coffee cup on the title page and a tea-bag tag for a bookmark) or *Modern* (no book: a warm dark window like a desktop app's, the pages two panels side by side, written in a clean app font, with an amber accent; the sections are tabs along the top beside the journal's name, **Today** is a button at the top right, headings are small capitals, and the arrow buttons in the bottom corners turn the pages).
+- **Ruled lines** and **Margin line**: turn the lines on the pages on or off (Modern has neither).
 - **Title page**: show or hide the "My Journal" page at the front. When it's hidden, page 1 sits on the left.
 - **Flip the book**: read it back to front. Today is page 1, and pages turn the other way: click the curled corner on the left page to go back to earlier days, and the corner on the right page to come forward again.
 - **Time stamps**: on by default. The time goes above what you write when you start writing on today's page (see **Using the book**).
