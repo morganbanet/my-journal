@@ -47,7 +47,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -2717,21 +2717,22 @@ class JournalContent(Content):
             fm = QFontMetricsF(f.stamp)
             sw, sh = fm.horizontalAdvance("today") + 18, fm.height() + 6
             p.save()
-            p.translate(pg.x0 + tw + 20 + sw / 2, 20 + QFontMetricsF(f.head(T)).ascent() * .62)
+            p.translate(pg.x0 + tw + (14 if T.modern else 20) + sw / 2,
+                        (26 + QFontMetricsF(f.head(T)).ascent() * .6) if T.modern else 20 + QFontMetricsF(f.head(T)).ascent() * .62)
             box = QRectF(-sw / 2, -sh / 2, sw, sh)
             p.setFont(f.stamp)
             if T.modern:                                # a little accent pill
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(T.red)
-                box = QRectF(-sw / 2 + 2, -9, sw - 4, 18)
-                p.drawRoundedRect(box, 9, 9)
+                box = QRectF(-sw / 2 + 3, -9, sw - 6, 18)
+                p.drawRoundedRect(box, 5, 5)
                 p.setPen(T.on_accent)
             else:
                 p.rotate(-5)
                 p.setPen(QPen(T.red, 1.6))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(box)
-            p.drawText(box, CENTER, "today")
+            p.drawText(box, CENTER, "Today" if T.modern else "today")
             p.restore()
         r = self.find_rect()                            # find: a little magnifying glass
         ink = shade(T.red, .75) if self.hover == ("find", None) else qc(T.red, 200)
@@ -2783,7 +2784,7 @@ class JournalContent(Content):
     def find_rect(self):
         pg, f = self.page, self.f
         w = QFontMetricsF(f.hand_small).horizontalAdvance("find") + 22
-        return QRectF(pg.x1 - w, 18, w, 24)
+        return QRectF(pg.x1 - w, 18 + top_link_dy(self.T), w, 24)
 
     def items(self):
         return [(self.find_rect(), ("find", None), self.app.open_find)]
@@ -3060,6 +3061,58 @@ def paint_section_head(p, T, f, x, y, name, n, target=False):
         p.drawText(QPointF(x + w + 14, y), str(n))
 
 
+def top_link_dy(T):
+    """How much lower the links at a page's top right sit in Modern, to line up with its title."""
+    return 11 if T.modern else 0
+
+
+def sentence(text):
+    """Words as a button says them in Modern: a capital at the start ("Export a backup")."""
+    return text[:1].upper() + text[1:]
+
+
+def paint_card(p, T, r):
+    """Modern: a bordered card on the window (a settings group, as in a desktop app's settings)."""
+    p.setPen(QPen(T.edge, 1))
+    p.setBrush(T.paper)
+    p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 12, 12)
+
+
+def paint_ghost(p, T, f, r, text, hot=False):
+    """Modern: an outlined button (Cancel, Export a backup…), lit a little when pointed at."""
+    p.setPen(QPen(T.edge, 1))
+    p.setBrush(T.paper_light if hot else Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 8, 8)
+    p.setFont(f.hand_small)
+    p.setPen(T.ink)
+    p.drawText(r, CENTER, text)
+
+
+def ghost_row(content, k, texts, x=None, dy=0.0):
+    """Modern: where a row of outlined buttons goes, side by side from the left, on row k: [QRectF]."""
+    pg = content.page
+    fm = QFontMetricsF(content.f.hand_small)
+    x = pg.x0 if x is None else x
+    out = []
+    for text in texts:
+        w = fm.horizontalAdvance(sentence(text)) + 26
+        out.append(QRectF(x, pg.row_top(k) + 1 - dy, w, 28))
+        x += w + 8
+    return out
+
+
+def paint_primary(p, T, f, r, text, hot=False):
+    """Modern: the main button, filled with the accent (Save changes)."""
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(shade(T.red, 1.08) if hot else T.red)
+    p.drawRoundedRect(r, 8, 8)
+    font = QFont(f.hand_small)
+    font.setWeight(QFont.Weight.DemiBold)
+    p.setFont(font)
+    p.setPen(T.on_accent)
+    p.drawText(r, CENTER, text)
+
+
 def paint_order_link(p, content, r, text):
     """The Done list's order, at the top of the page: click it to turn the list the other way up."""
     T, f = content.T, content.f
@@ -3278,13 +3331,16 @@ class TodoContent(Content):
 
     def link_rects(self):
         pg, sfm = self.page, QFontMetricsF(self.f.hand_small)
+        if self.T.modern:                                  # outlined buttons, side by side
+            rs = ghost_row(self, self.link_k, [t for t, _, _ in self.links], dy=self.scroll)
+            return [(r, key, action) for r, (_, key, action) in zip(rs, self.links)]
         return [(QRectF(pg.x0, pg.baseline(self.link_k + i) - self.scroll - sfm.ascent() - 2,
                         sfm.horizontalAdvance(text) + 4, sfm.height() + 4), key, action)
                 for i, (text, key, action) in enumerate(self.links)]
 
     def find_rect(self):
         w = QFontMetricsF(self.f.hand_small).horizontalAdvance("find") + 22
-        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+        return QRectF(self.page.x1 - w, 18 + top_link_dy(self.T) - self.scroll, w, 24)
 
 
     def context(self, e):
@@ -3398,7 +3454,10 @@ class TodoContent(Content):
                 p.setPen(T.red if self.hover[0] == "del" else T.faint)
                 p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
         p.setFont(f.hand_small)
-        for i, (text, key, _) in enumerate(self.links):       # archive / clear the crossed-off ones
+        if T.modern:
+            for (r, key, _), (text, _, _) in zip(self.link_rects(), self.links):
+                paint_ghost(p, T, f, r, sentence(text), self.hover == key)
+        for i, (text, key, _) in enumerate(self.links if not T.modern else []):   # archive / clear the crossed-off ones
             p.setPen(shade(T.red, .8) if self.hover == key else T.red)
             p.drawText(QPointF(pg.x0, pg.baseline(self.link_k + i) - self.scroll), text)
         p.setFont(f.hand)
@@ -3518,7 +3577,7 @@ class DoneContent(Content):
 
     def order_rect(self):
         w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.order_text()) + 20
-        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+        return QRectF(self.page.x1 - w, 18 + top_link_dy(self.T) - self.scroll, w, 24)
 
     def order_text(self):
         return "newest at the top" if self.app.settings.get("todo_newest_first") else "oldest at the top"
@@ -3573,7 +3632,9 @@ class DoneContent(Content):
         if len(self.rows) > 1:
             out.append((self.order_rect(), ("order", None), self.book.flip_todo_order))
         for i, (text, key, action) in enumerate(self.links):
-            if key:
+            if key and self.T.modern:
+                out.append((ghost_row(self, self.link_k + i, [text], dy=self.scroll)[0], key, action))
+            elif key:
                 y = pg.baseline(self.link_k + i) - self.scroll
                 out.append((QRectF(pg.x0, y - self.sfm.ascent(), self.sfm.horizontalAdvance(text), self.sfm.height()),
                             key, action))
@@ -3613,6 +3674,10 @@ class DoneContent(Content):
                 p.drawText(QPointF(pg.x1 - 12, pg.baseline(k) - self.scroll), "×")
         p.setFont(f.hand_small)
         for i, (text, key, _) in enumerate(self.links):
+            if key and T.modern:
+                paint_ghost(p, T, f, ghost_row(self, self.link_k + i, [text], dy=self.scroll)[0], sentence(text),
+                            self.hover == key)
+                continue
             p.setPen(T.faint if not key else shade(T.red, .8) if self.hover == key else T.red)
             p.drawText(QPointF(pg.x0, pg.baseline(self.link_k + i) - self.scroll), text)
 
@@ -3715,6 +3780,10 @@ class NoteListContent(Content):
             fm = QFontMetricsF(self.f.hand_small)
             y = self.page.baseline(self.link_k) - self.scroll - fm.ascent()
             x0 = self.page.x0
+            if self.T.modern:
+                rs = ghost_row(self, self.link_k, ["show all", "hide all", "delete all"], dy=self.scroll)
+                return out + [(rs[0], ("all", 1), self.app.show_all_notes), (rs[1], ("all", 0), self.app.hide_all_notes),
+                              (rs[2], ("all", -1), self.app.delete_all_notes)]
             out.append((QRectF(x0, y, fm.horizontalAdvance("show all"), fm.height()), ("all", 1), self.app.show_all_notes))
             out.append((QRectF(x0 + 90, y, fm.horizontalAdvance("hide all"), fm.height()), ("all", 0),
                         self.app.hide_all_notes))
@@ -3802,6 +3871,11 @@ class NoteListContent(Content):
             p.drawText(QPointF(r.x() + 2, r.bottom() + 20), "on your desktop" if visible else "tucked away  ·  click to show")
         p.setFont(f.hand_small)
         y = pg.baseline(self.link_k) - self.scroll
+        if T.modern:
+            labels = (("show all", ("all", 1)), ("hide all", ("all", 0)), ("delete all", ("all", -1)))
+            for (text, key), r in zip(labels, ghost_row(self, self.link_k, [t for t, _ in labels], dy=self.scroll)):
+                paint_ghost(p, T, f, r, sentence(text), self.hover == key)
+            return
         for text, x, key in (("show all", pg.x0, ("all", 1)), ("hide all", pg.x0 + 90, ("all", 0)),
                              ("delete all", pg.x0 + 180, ("all", -1))):
             p.setPen(shade(T.red, .75) if self.hover == key else T.red)
@@ -3862,14 +3936,14 @@ class ShopArchiveContent(Content):
 
     def find_rect(self):
         w = QFontMetricsF(self.f.hand_small).horizontalAdvance("find") + 22
-        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+        return QRectF(self.page.x1 - w, 18 + top_link_dy(self.T) - self.scroll, w, 24)
 
     def order_text(self):
         return "oldest at the top" if self.oldest else "newest at the top"
 
     def order_rect(self):
         w = QFontMetricsF(self.f.hand_small).horizontalAdvance(self.order_text()) + 20
-        return QRectF(self.page.x1 - w, 18 - self.scroll, w, 24)
+        return QRectF(self.page.x1 - w, 18 + top_link_dy(self.T) - self.scroll, w, 24)
 
     def items(self):
         out = [(r.translated(0, -self.scroll), ("list", lst["id"]), None) for lst, r, _ in self.cards]
@@ -4241,7 +4315,7 @@ class PasswordListContent(Content):
         fm = QFontMetricsF(self.f.hand)
         w = fm.horizontalAdvance("lock") + 20
         hfm = QFontMetricsF(self.f.head(self.T))
-        y = 20 + hfm.ascent() - self.scroll                 # on the title's line
+        y = (26 if self.T.modern else 20) + hfm.ascent() - self.scroll    # on the title's line
         return QRectF(pg.x1 - w, y - fm.ascent() - 2, w, fm.height() + 4)
 
     def paint_lock(self, p):
@@ -4685,6 +4759,9 @@ class PasswordDetailContent(Content):
         if not self.dirty():
             return None
         pg = self.page
+        if self.T.modern:
+            w = QFontMetricsF(self.f.hand_small).horizontalAdvance("Save changes") + 32
+            return QRectF(pg.x1 - w, pg.row_top(self.SAVE_K) + 1, w, 28)
         fm = QFontMetricsF(self.f.hand)
         w = fm.horizontalAdvance("save changes") + 30
         y = pg.baseline(self.SAVE_K)
@@ -4726,13 +4803,17 @@ class PasswordDetailContent(Content):
                      self.app.autofill_setup)]
         pg, app = self.page, self.app
         fm = QFontMetricsF(self.f.hand)
+        width, gap = fm.horizontalAdvance, 26
+        if self.T.modern:                                  # (outlined buttons: their widths, and the room between)
+            sfm = QFontMetricsF(self.f.hand_small)
+            width, gap = (lambda t: sfm.horizontalAdvance(sentence(t)) + 26), 8
         out, x = [], pg.x0 + self.LABEL_W
         for text, key, action in ((("hide" if self.book.vault_show else "show"), "show", app.toggle_show_password),
                                   ("copy", "copy_pw", lambda: app.copy_secret(self.value("password"), "Password")),
                                   ("make a strong one", "gen", app.generate_for_login)):
             out.append((3, x, text, key, action))
-            x += fm.horizontalAdvance(text) + 26
-        out.append((1, pg.x1 - fm.horizontalAdvance("copy"), "copy", "copy_user",
+            x += width(text) + gap
+        out.append((1, pg.x1 - width("copy"), "copy", "copy_user",
                     lambda: app.copy_secret(self.value("user"), "Username")))
         sr = self.save_rect()
         if self.is_new():
@@ -4741,14 +4822,18 @@ class PasswordDetailContent(Content):
             out.append((self.SAVE_K, pg.x0, "delete this login", "delete", lambda: app.delete_login(self.login)))
             if sr:
                 text = "undo changes"
-                out.append((self.SAVE_K, sr.left() - fm.horizontalAdvance(text) - 22, text, "undo", self.undo))
+                out.append((self.SAVE_K, sr.left() - width(text) - (8 if self.T.modern else 22), text, "undo", self.undo))
         return out
 
-    def items(self):
+    def link_rect(self, k, x, text):
         pg = self.page
+        if self.T.modern:
+            return ghost_row(self, k, [text], x=x)[0]
         fm = QFontMetricsF(self.f.hand)
-        out = [(QRectF(x, pg.baseline(k) - fm.ascent(), fm.horizontalAdvance(text), fm.height()), ("link", key), action)
-               for k, x, text, key, action in self.links()]
+        return QRectF(x, pg.baseline(k) - fm.ascent(), fm.horizontalAdvance(text), fm.height())
+
+    def items(self):
+        out = [(self.link_rect(k, x, text), ("link", key), action) for k, x, text, key, action in self.links()]
         sr = self.save_rect()
         if sr:
             out.append((sr, ("save", None), self.save))
@@ -4766,6 +4851,9 @@ class PasswordDetailContent(Content):
                 p.drawText(QPointF(pg.x0, pg.baseline(j)), ln)
             p.setFont(f.hand)
             for k, x, text, key, _ in self.links():
+                if T.modern:
+                    paint_ghost(p, T, f, self.link_rect(k, x, text), sentence(text), self.hover == ("link", key))
+                    continue
                 p.setPen(shade(T.red, .75) if self.hover == ("link", key) else T.red)
                 p.drawText(QPointF(x, pg.baseline(k)), text)
             return
@@ -4790,10 +4878,16 @@ class PasswordDetailContent(Content):
         p.setFont(f.hand)
         for k, x, text, key, _ in self.links():
             hot = self.hover == ("link", key)
+            if T.modern:
+                paint_ghost(p, T, f, self.link_rect(k, x, text), sentence(text), hot)
+                continue
+            p.setFont(f.hand)
             p.setPen(shade(T.red, .75) if hot else T.red)
             p.drawText(QPointF(x, pg.baseline(k)), text)
         sr = self.save_rect()
-        if sr:                                          # a button, in the theme's red ink, like the boxes' Yes
+        if sr and T.modern:
+            paint_primary(p, T, f, sr, "Save changes", self.hover == ("save", None))
+        elif sr:                                        # a button, in the theme's red ink, like the boxes' Yes
             hot = self.hover == ("save", None)
             rad = 8 if T.cafe else 4
             p.setPen(QPen(shade(T.red, .7), 1))
@@ -4882,6 +4976,8 @@ class SettingsContent(ScrollingRows):
         switch = next(k for k, v in VOLUMES.items() if v == vol)
         i = next(i for i, (k, _, _) in enumerate(self.TOGGLES) if k == switch)
         pg = self.page
+        if self.T.modern:
+            return QRectF(pg.x1 - 196, pg.row_top(self.toggle_k + i * 2) + pg.L - 2, 128, 4)
         return QRectF(pg.x1 - 196, pg.baseline(self.toggle_k + i * 2) - 9, 128, 4)
 
     def set_volume(self, vol, x):
@@ -4918,6 +5014,8 @@ class SettingsContent(ScrollingRows):
 
     def toggle_rect(self, k):
         pg = self.page
+        if self.T.modern:                            # (in the middle of its two rows, in a card)
+            return QRectF(pg.x1 - 48, pg.row_top(k) + pg.L - 12, 46, 24)
         return QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24)
 
     def rows_items(self):
@@ -4954,9 +5052,12 @@ class SettingsContent(ScrollingRows):
         pg.paint_header(p, "Settings", "make it yours", self.scroll)
         pg.draw_rules(p, self.scroll)
         p.restore()
+        if T.modern:
+            self.paint_modern(p)
+            return
         fm = QFontMetricsF(f.hand)
-        p.setFont(f.caps if T.modern else f.hand)
-        p.setPen(T.faint if T.modern else T.ink)
+        p.setFont(f.hand)
+        p.setPen(T.ink)
         p.drawText(QPointF(pg.x0, pg.baseline(0)), "Theme")
         for i, (key, d) in enumerate(THEMES.items()):
             k = self.theme_k + i
@@ -4994,6 +5095,59 @@ class SettingsContent(ScrollingRows):
             if key in VOLUMES:
                 self.paint_volume(p, VOLUMES[key], self.knob[key])
 
+    def paint_modern(self, p):
+        """Modern: as a desktop app's settings. Each group a bordered card under its name in small capitals;
+        each setting's name, its few words close under it, and its switch on the right, with lines between."""
+        pg, T, f, app = self.page, self.T, self.f, self.app
+        L, pad = pg.L, 16
+        p.setFont(f.caps)
+        p.setPen(T.faint)
+        p.drawText(QPointF(pg.x0, pg.baseline(0) + 1), "Theme")
+        n = len(THEMES)
+        paint_card(p, T, QRectF(pg.x0 - pad, pg.row_top(self.theme_k) + 3, pg.x1 - pg.x0 + 2 * pad, n * L + 10))
+        fm = QFontMetricsF(f.tab)
+        for i, (key, d) in enumerate(THEMES.items()):
+            k = self.theme_k + i
+            y = pg.baseline(k) + 8
+            chosen = app.settings["theme"] == key
+            hot = self.hover == ("theme", key)
+            cx, cy = pg.x0 + 8, y - 5
+            p.setPen(QPen(T.red if chosen else T.pencil, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(cx, cy), 7, 7)
+            if chosen:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(T.red)
+                p.drawEllipse(QPointF(cx, cy), 3.8, 3.8)
+            p.setFont(f.tab)
+            p.setPen(T.ink if chosen or hot else T.pencil)
+            p.drawText(QPointF(pg.x0 + 26, y), d["name"])
+            p.setFont(f.mini)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x0 + 38 + fm.horizontalAdvance(d["name"]), y), sentence(d["blurb"]))
+            sx = pg.x1 - 46                                         # tiny swatches of the theme
+            for j, c in enumerate((d["leather"], d["paper"], d["tabs"][0])):
+                p.setPen(QPen(T.edge, 1))
+                p.setBrush(QColor(c))
+                p.drawRoundedRect(QRectF(sx + j * 16, y - 12, 13, 13), 4, 4)
+        top = pg.row_top(self.toggle_k)
+        paint_card(p, T, QRectF(pg.x0 - pad, top, pg.x1 - pg.x0 + 2 * pad, len(self.TOGGLES) * 2 * L))
+        for i, (key, label, desc) in enumerate(self.TOGGLES):
+            k = self.toggle_k + i * 2
+            y = pg.row_top(k)
+            if i:
+                p.setPen(QPen(T.edge, 1))
+                p.drawLine(QPointF(pg.x0 - pad + 1, y + .5), QPointF(pg.x1 + pad - 1, y + .5))
+            p.setFont(f.tab)
+            p.setPen(T.ink)
+            p.drawText(QPointF(pg.x0, y + L - 4), label)
+            p.setFont(f.mini)
+            p.setPen(T.pencil)
+            p.drawText(QPointF(pg.x0, y + L + 15), sentence(desc) + ".")
+            paint_switch(p, T, self.toggle_rect(k), self.knob[key])
+            if key in VOLUMES:
+                self.paint_volume(p, VOLUMES[key], self.knob[key])
+
     def paint_volume(self, p, key, on):
         """A sound's own volume slider; faded while that sound is switched off (it can still be set)."""
         T, f = self.T, self.f
@@ -5006,11 +5160,17 @@ class SettingsContent(ScrollingRows):
         pct = f"{round(vol * 100)}%"
         p.drawText(QPointF(r.left() - 12 - QFontMetricsF(f.hand_small).horizontalAdvance(pct), r.center().y() + 5), pct)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(mix(T.paper, T.aged, .35))
+        p.setBrush(T.edge if T.modern else mix(T.paper, T.aged, .35))
         p.drawRoundedRect(r, 2, 2)
         p.setBrush(T.tabs[1])
         p.drawRoundedRect(QRectF(r.left(), r.top(), r.width() * vol, r.height()), 2, 2)
         hot = self.dragging == key or self.hover == ("volume", key)
+        if T.modern:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#ffffff") if on > .5 else T.pencil)
+            p.drawEllipse(QPointF(r.left() + r.width() * vol, r.center().y()), 8 if hot else 7, 8 if hot else 7)
+            p.restore()
+            return
         p.setPen(QPen(qc(T.ink, 170), 1.3))
         p.setBrush(mix(T.paper_light, QColor("#ffffff"), .4))
         p.drawEllipse(QPointF(r.left() + r.width() * vol, r.center().y()), 9 if hot else 8, 9 if hot else 8)
@@ -5124,11 +5284,39 @@ class AboutContent(ScrollingRows):
                     out.append((r, ("idle", m), lambda m=m: self.app.set_lock_idle(m)))
             if row[0] != "links":
                 continue
-            x, y = pg.x0, pg.baseline(k) - fm.ascent()
-            for key, text, action in row[1]:
-                w = fm.horizontalAdvance(text)
-                out.append((QRectF(x, y, w, fm.height()), key, action))
-                x += w + 36
+            for (key, text, action), r in zip(row[1], self.link_rects(k, row[1])):
+                out.append((r, key, action))
+        return out
+
+    def link_rects(self, k, links):
+        """Where a row's links sit: words side by side, or in Modern, outlined buttons."""
+        pg = self.page
+        if self.T.modern:
+            fm = QFontMetricsF(self.f.hand_small)
+            x, out = pg.x0, []
+            for _, text, _ in links:
+                w = fm.horizontalAdvance(sentence(text)) + 26
+                out.append(QRectF(x, pg.row_top(k) + 1, w, 28))
+                x += w + 8
+            return out
+        fm = QFontMetricsF(self.f.hand)
+        x, y, out = pg.x0, pg.baseline(k) - fm.ascent(), []
+        for _, text, _ in links:
+            w = fm.horizontalAdvance(text)
+            out.append(QRectF(x, y, w, fm.height()))
+            x += w + 36
+        return out
+
+    def modern_cards(self, rows):
+        """Modern: the rows each group's card goes round (from after its name to the blank row after it)."""
+        out, start = [], None
+        for k, row in enumerate(rows + [("text", "")]):
+            blank = row[0] == "head" or (row[0] == "text" and not row[1])
+            if blank and start is not None:
+                out.append((start, k - 1))
+                start = None
+            elif not blank and start is None:
+                start = k
         return out
 
     def idle_choices(self, k):
@@ -5188,7 +5376,12 @@ class AboutContent(ScrollingRows):
         pg.paint_header(p, "This Journal", "a few numbers", self.scroll)
         pg.draw_rules(p, self.scroll)
         p.restore()
-        for k, row in enumerate(self.rows()):
+        rows = self.rows()
+        if T.modern:
+            for a, b in self.modern_cards(rows):
+                paint_card(p, T, QRectF(pg.x0 - 16, pg.row_top(a) - 2, pg.x1 - pg.x0 + 32,
+                                        pg.row_top(b + 1) - pg.row_top(a) + 9))
+        for k, row in enumerate(rows):
             if row[0] == "switch":
                 paint_switch(p, T, QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24), self.knob[row[4]])
             if row[0] == "idle":
@@ -5197,14 +5390,20 @@ class AboutContent(ScrollingRows):
                 if T.modern:
                     p.setFont(f.caps)
                     p.setPen(T.faint)
-                    p.drawText(QPointF(pg.x0, pg.baseline(k)), row[1].rstrip("…"))
+                    p.drawText(QPointF(pg.x0, pg.row_top(k + 1) - 12), row[1].rstrip("…"))
                     continue
                 row = ("text",) + row[1:]
             if row[0] in ("text", "switch", "idle"):
                 _, text, font, color = row[:4]
+                if T.modern and row[0] != "text":
+                    text = sentence(text)
                 p.setFont(font)
                 p.setPen(color)
                 p.drawText(QPointF(pg.x0, pg.baseline(k)), text)
+                continue
+            if T.modern:
+                for (key, text, _), r in zip(row[1], self.link_rects(k, row[1])):
+                    paint_ghost(p, T, f, r, sentence(text), self.hover == key)
                 continue
             p.setFont(f.hand)
             x = pg.x0
@@ -5267,12 +5466,8 @@ class PageView(QWidget):
         p = QPainter(pm)
         p.setRenderHints(AA)
         rect = QRectF(0, 0, w, h)
-        if T.modern:                            # a flat panel on the black window, a little gap at the middle
+        if T.modern:                            # the window itself: a line between the pages is all (BookWindow draws it)
             pm.fill(T.leather)
-            panel = rect.adjusted(0, 0, -5, 0) if self.side == "left" else rect.adjusted(5, 0, 0, 0)
-            p.setPen(QPen(T.edge, 1))
-            p.setBrush(T.paper)
-            p.drawRoundedRect(panel.adjusted(.5, .5, -.5, -.5), 12, 12)
             p.end()
             self._paper = pm
             return pm
@@ -5309,13 +5504,23 @@ class PageView(QWidget):
         fm = QFontMetricsF(font)
         p.setFont(font)
         p.setPen(T.ink)
+        if T.modern:                            # a desktop app's page title: its words beside it, on the same line
+            y = 26 + fm.ascent() - dy
+            p.drawText(QPointF(self.x0, y), title)
+            w = fm.horizontalAdvance(title)
+            if sub:
+                x = self.x0 + (w + 12 if title else 0)
+                p.setFont(f.hand_small)
+                p.setPen(T.pencil)
+                p.drawText(QPointF(x, y), sub)
+                w = x - self.x0 + QFontMetricsF(f.hand_small).horizontalAdvance(sub)
+            return w
         p.drawText(QPointF(self.x0, 20 + fm.ascent() - dy), title)
         if sub:
             p.setFont(f.serif_it)
             p.setPen(T.pencil)
-            x = self.x0 if T.modern else self.x1 - QFontMetricsF(f.serif_it).horizontalAdvance(sub)
-            p.drawText(QPointF(x, (20 + fm.height() + QFontMetricsF(f.serif_it).ascent() + 2 if T.modern
-                                   else self.ty - 18) - dy), sub)
+            x = self.x1 - QFontMetricsF(f.serif_it).horizontalAdvance(sub)
+            p.drawText(QPointF(x, self.ty - 18 - dy), sub)
         return fm.horizontalAdvance(title)
 
     def draw_rules(self, p, dy=0.0, start_k=0):
@@ -5631,13 +5836,14 @@ class BookWindow(QWidget):
             self.move(pos[0] - self.note_out, pos[1])
         else:
             self.move(scr.x() + (scr.width() - bw) // 2 - self.note_out, scr.y() + max(0, (scr.height() - wh) // 2))
-        self.left_rect = QRect(self.ox + m, self.oy + m, self.pw, self.ph)
-        self.right_rect = QRect(self.ox + m + self.pw + self.g, self.oy + m, self.pw, self.ph)
         self.spine_x = self.ox + m + self.pw + self.g / 2
+        self.left = self.right = None
+        self.place_pages()
 
         self.build_chrome()
         self.left = PageView(self, "left", self.left_rect)
         self.right = PageView(self, "right", self.right_rect)
+        self.place_pages()
         self.overlay = FlipOverlay(self)
         self.shop_note = ShoppingNote(self)
         self.wheel_sum, self.wheel_at, self.wheel_pending = 0, 0.0, 0   # the scroll wheel, turning pages
@@ -5893,7 +6099,7 @@ class BookWindow(QWidget):
         T = self.app.T
         ox, oy, W, H, m = self.ox, self.oy, self.W, self.H, self.m
         rnd = random.Random(21)
-        self.cover_pts = rounded_path(ox, oy, ox + W, oy + H, 14 if T.modern else 22, 3)
+        self.cover_pts = rounded_path(ox, oy, ox + W, oy + H, 8 if T.modern else 22, 3)
         n = len(self.cover_pts)
         wob = Wobble(rnd, 0 if T.modern else 1.5 if T.torn else .35, bumps=6 if T.torn else 0, bump_amp=-3.2)
         self.cover_offs = [wob(i / n) for i in range(n)]
@@ -5947,7 +6153,10 @@ class BookWindow(QWidget):
         them), the sections are buttons along the top and Today is a button beside them (see paintEvent)."""
         T = self.app.T
         p.fillPath(cover, T.leather)
+        top = self.left_rect.top() - .5                  # a line under the toolbar, and one between the pages
         p.setPen(QPen(T.edge, 1))
+        p.drawLine(QPointF(self.ox + 1, top), QPointF(self.ox + self.W - 1, top))
+        p.drawLine(QPointF(self.spine_x, top), QPointF(self.spine_x, self.oy + self.H - 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(cover)
         # the window's left edge again, over the shopping slip: it slides out from behind the window
@@ -5959,6 +6168,7 @@ class BookWindow(QWidget):
         pu.setClipRect(QRectF(0, 0, self.left_rect.left(), self.height()))
         pu.fillPath(cover, T.leather)
         pu.setPen(QPen(T.edge, 1))
+        pu.drawLine(QPointF(self.ox + 1, top), QPointF(self.ox + self.W - 1, top))
         pu.drawPath(cover)
         pu.end()
         self.ribbon_path = QPainterPath()
@@ -5967,7 +6177,7 @@ class BookWindow(QWidget):
     def today_rect(self):
         """Modern's Today button, at the top right, left of minimize and close."""
         w = QFontMetricsF(self.app.fonts.tab).horizontalAdvance("Today") + 26
-        return QRectF(self.ox + self.W - self.m - 56 - w, self.oy + 4, w, 30)
+        return QRectF(self.ox + self.W - self.m - 56 - w, self.oy + 11, w, 30)
 
     def brand_w(self):
         return QFontMetricsF(self.app.fonts.brand).horizontalAdvance("My Journal")
@@ -5978,7 +6188,7 @@ class BookWindow(QWidget):
         T, f = self.app.T, self.app.fonts
         p.setFont(f.brand)
         p.setPen(T.ink)
-        p.drawText(QRectF(self.ox + self.m, self.oy + 4, self.brand_w() + 4, 30),
+        p.drawText(QRectF(self.ox + self.m, self.oy + 11, self.brand_w() + 4, 30),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "My Journal")
         p.setFont(f.tab)
         for key, label, _, rect, _ in self.tab_specs():
@@ -6244,7 +6454,7 @@ class BookWindow(QWidget):
             x = self.ox + self.m + self.brand_w() + 26
             for i, (key, label) in enumerate(SECTIONS):
                 w = fm.horizontalAdvance(label) + 34
-                yield key, label, self.app.T.tabs[i], QRectF(x, self.oy + 4, w, 30), 0
+                yield key, label, self.app.T.tabs[i], QRectF(x, self.oy + 11, w, 30), 0
                 x += w + 6
             return
         right = self.ox + self.W
@@ -6256,7 +6466,7 @@ class BookWindow(QWidget):
             yield key, label, self.app.T.tabs[i], QRectF(right - 30, y + i * (th + gap), 30 + ext, th), ext
 
     def controls(self):
-        cy = self.oy + (19 if self.app.T.modern else 18)
+        cy = self.oy + (26 if self.app.T.modern else 18)
         return [("close", QPointF(self.ox + self.W - self.m - 8, cy), self.app.on_close),
                 ("min", QPointF(self.ox + self.W - self.m - 32, cy), self.app.minimize_book)]
 
@@ -6560,7 +6770,24 @@ class BookWindow(QWidget):
         elif self.mode in ("todo", "passwords"):
             self.left.content.focus()
 
+    TOOLBAR = 14                                     # (Modern: how much taller its toolbar is than the book's top edge)
+
+    def place_pages(self):
+        """Where the pages sit: in Modern a little lower, under a taller toolbar (the same room for writing, so a
+        day's pages break in the same places in every theme)."""
+        top = self.TOOLBAR if self.app.T.modern else 0
+        m = self.m
+        self.left_rect = QRect(self.ox + m, self.oy + m + top, self.pw, self.ph - top)
+        self.right_rect = QRect(self.ox + m + self.pw + self.g, self.oy + m + top, self.pw, self.ph - top)
+        for page, r in ((self.left, self.left_rect), (self.right, self.right_rect)):
+            if page is not None and page.geometry() != r:
+                page.setGeometry(r)
+                page.w, page.h = r.width(), r.height()
+                page.ty = 104 - top
+                page._paper = None
+
     def retheme(self):
+        self.place_pages()
         self.build_chrome()
         for page in (self.left, self.right):
             page.invalidate()

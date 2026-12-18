@@ -56,7 +56,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.6.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.7.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -83,7 +83,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.6_amd64.deb
+sudo apt install ./my-journal_1.3.7_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -226,7 +226,7 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 
 ### Settings
 
-- **Theme**: *Classic* (the default: chestnut leather, neat cream pages), *Rustic* (worn leather, torn parchment), *Café* (a kraft cover with a cloth spine and copper corners, pages held down with washi tape, a coffee cup on the title page and a tea-bag tag for a bookmark) or *Modern* (no book: a warm dark window like a desktop app's, the pages two panels side by side, written in a clean app font, with an amber accent; the sections are tabs along the top beside the journal's name, **Today** is a button at the top right, headings are small capitals, and the arrow buttons in the bottom corners turn the pages).
+- **Theme**: *Classic* (the default: chestnut leather, neat cream pages), *Rustic* (worn leather, torn parchment), *Café* (a kraft cover with a cloth spine and copper corners, pages held down with washi tape, a coffee cup on the title page and a tea-bag tag for a bookmark) or *Modern* (no book: one flat, warm dark window like a desktop app's, with a toolbar across the top and a fine line between the pages, written in a clean app font, with an amber accent; the sections are tabs beside the journal's name, **Today** is a button at the top right, headings are small capitals, Settings are grouped in bordered cards, actions are outlined buttons, and the arrow buttons in the bottom corners turn the pages).
 - **Ruled lines** and **Margin line**: turn the lines on the pages on or off (Modern has neither).
 - **Title page**: show or hide the "My Journal" page at the front. When it's hidden, page 1 sits on the left.
 - **Flip the book**: read it back to front. Today is page 1, and pages turn the other way: click the curled corner on the left page to go back to earlier days, and the corner on the right page to come forward again.
