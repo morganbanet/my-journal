@@ -385,7 +385,8 @@ class MainActivity : PageActivity() {
                     show.text = if (pwShown) "hide" else "show"
                 }
                 add(Look.row(this, show, Look.link(this, "copy") { copy(f.text.toString(), true) },
-                    Look.link(this, "make a strong one") { remake(f) { if (!pwShown) show.performClick() } }, gap = 24), indent = 88)
+                    Look.link(this, "make a strong one") { remake(f) { if (!pwShown) show.performClick() } },
+                    gap = if (Look.p.modern) 8 else 24), indent = 88)
             }
             f.addTextChangedListener(watcher)
         }
@@ -484,10 +485,11 @@ class MainActivity : PageActivity() {
         val o = Maker.opts(store)
         var secret = Maker.make(this, o)
         val tabs = listOf("password", "passphrase").map { k ->
-            if (k == o.kind) Look.text(this, k, Look.BIG, Look.p.ink).apply { paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG }
+            if (Look.p.modern) chip(this, k.replaceFirstChar { it.uppercase() }, k == o.kind) { o.kind = k; Maker.keep(store, o); showMaker() }
+            else if (k == o.kind) Look.text(this, k, Look.BIG, Look.p.ink).apply { paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG }
             else Look.link(this, k) { o.kind = k; Maker.keep(store, o); showMaker() }
         }
-        add(Look.row(this, *tabs.toTypedArray(), gap = 26))
+        add(Look.row(this, *tabs.toTypedArray(), gap = if (Look.p.modern) 8 else 26))
         val shown = Look.lines(this, secret, 19f, Look.p.ink).apply { typeface = android.graphics.Typeface.MONOSPACE }
         add(shown, skip = 1)
         val info = Look.one(this, "", Look.SMALL, Look.p.pencil)

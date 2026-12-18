@@ -47,7 +47,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.7"
+APP_VERSION = "1.3.8"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -2453,7 +2453,7 @@ class DogEar:
         k = (self.size - self.SMALL) / (self.BIG - self.SMALL)            # (0 to 1 as the pointer comes near)
         p.setPen(QPen(T.edge, 1))
         p.setBrush(qc(T.paper_light, int(255 * k)))
-        p.drawRoundedRect(QRectF(c.x() - 15, c.y() - 15, 30, 30), 8, 8)
+        p.drawRoundedRect(QRectF(c.x() - 15, c.y() - 15, 30, 30), 6, 6)
         pen = QPen(mix(T.pencil, T.ink, k), 1.8)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -3075,14 +3075,14 @@ def paint_card(p, T, r):
     """Modern: a bordered card on the window (a settings group, as in a desktop app's settings)."""
     p.setPen(QPen(T.edge, 1))
     p.setBrush(T.paper)
-    p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 12, 12)
+    p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 8, 8)
 
 
 def paint_ghost(p, T, f, r, text, hot=False):
     """Modern: an outlined button (Cancel, Export a backup…), lit a little when pointed at."""
     p.setPen(QPen(T.edge, 1))
     p.setBrush(T.paper_light if hot else Qt.BrushStyle.NoBrush)
-    p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 8, 8)
+    p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 6, 6)
     p.setFont(f.hand_small)
     p.setPen(T.ink)
     p.drawText(r, CENTER, text)
@@ -3105,7 +3105,7 @@ def paint_primary(p, T, f, r, text, hot=False):
     """Modern: the main button, filled with the accent (Save changes)."""
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(shade(T.red, 1.08) if hot else T.red)
-    p.drawRoundedRect(r, 8, 8)
+    p.drawRoundedRect(r, 6, 6)
     font = QFont(f.hand_small)
     font.setWeight(QFont.Weight.DemiBold)
     p.setFont(font)
@@ -4509,7 +4509,7 @@ class PasswordListContent(Content):
             on = self.search.hasFocus() or bool(self.book.vault_search.strip())
             p.setPen(QPen(T.red if on else T.edge, 1))
             p.setBrush(T.leather)
-            p.drawRoundedRect(QRectF(pg.x0 - 8.5, pg.row_top(0) - self.scroll - 1.5, pg.x1 - pg.x0 + 16, pg.L + 3), 9, 9)
+            p.drawRoundedRect(QRectF(pg.x0 - 8.5, pg.row_top(0) - self.scroll - 1.5, pg.x1 - pg.x0 + 16, pg.L + 3), 6, 6)
         p.setPen(QPen(T.pencil, 1.6))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPointF(pg.x0 + 7, y0 - 8), 6, 6)
@@ -4584,7 +4584,7 @@ class PasswordListContent(Content):
             e = row[1]
             if e["id"] == sel or self.hover == ("login", e["id"]):
                 p.setPen(Qt.PenStyle.NoPen)
-                rad = 8 if T.modern else 4
+                rad = 6 if T.modern else 4
                 p.setBrush((T.paper_light if e["id"] == sel else qc(T.paper_light, 150)) if T.modern
                            else qc(T.select, 150 if e["id"] == sel else 70))
                 p.drawRoundedRect(QRectF(pg.x0 - 6 + indent, pg.row_top(k) - self.scroll + 4,
@@ -5343,14 +5343,14 @@ class AboutContent(ScrollingRows):
                          rs[0][0].height() + 6)
             p.setPen(QPen(T.edge, 1))
             p.setBrush(T.leather)
-            p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 9, 9)
+            p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 6, 6)
             p.setFont(f.hand_small)
             for r, m in rs:
                 t = "never" if m == 0 else str(m) + (" min" if m == LOCK_IDLE_CHOICES[-1] else "")
                 if m == chosen:
                     p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(T.paper_light)
-                    p.drawRoundedRect(r, 6, 6)
+                    p.drawRoundedRect(r, 4, 4)
                 p.setPen(T.ink if m == chosen or self.hover == ("idle", m) else T.pencil)
                 p.drawText(r, CENTER, t)
             return
@@ -6172,7 +6172,7 @@ class BookWindow(QWidget):
         pu.drawPath(cover)
         pu.end()
         self.ribbon_path = QPainterPath()
-        self.ribbon_path.addRoundedRect(self.today_rect(), 8, 8)
+        self.ribbon_path.addRoundedRect(self.today_rect(), 6, 6)
 
     def today_rect(self):
         """Modern's Today button, at the top right, left of minimize and close."""
@@ -6196,14 +6196,14 @@ class BookWindow(QWidget):
             r = rect.adjusted(.5, .5, -.5, -.5)
             p.setPen(QPen(T.ink if active else T.edge, 1))
             p.setBrush(T.ink if active else T.paper)
-            p.drawRoundedRect(r, 8, 8)
+            p.drawRoundedRect(r, 6, 6)
             p.setPen(T.leather if active else T.ink if hot else T.pencil)
             p.drawText(rect, CENTER, label)
         r = self.today_rect()
         hot = self.hover == ("ribbon", None)
         p.setPen(QPen(T.edge, 1))
         p.setBrush(T.paper_light if hot else Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 8, 8)
+        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 6, 6)
         p.setPen(T.ink)
         p.drawText(r, CENTER, "Today")
         for key, c, _ in self.controls():
@@ -7124,7 +7124,7 @@ class NotePaper:
         """Modern: a flat panel with rounded corners and a fine line round it, floating on a soft shadow
         (dialogs: 14px corners; notes, as its cards, 12px)."""
         r = self.paper()
-        rad = getattr(self, "RADIUS", 12)
+        rad = getattr(self, "RADIUS", 8)
         card = QPainterPath()
         card.addRoundedRect(r, rad, rad)
         self.soft_shadow(p, card, 10, 18)
@@ -8073,7 +8073,7 @@ class ConfirmBox(NotePaper, QDialog):
     """A question (or just a message) on a slip of the theme's note paper, with a little pop as it appears.
     Its buttons press in while held and act when let go; it's moved by its top, where the title is."""
     M, W, PAD = 18, 420, 30
-    RADIUS = 14             # (Modern: a dialog's corners)
+    RADIUS = 8              # (Modern: a dialog's corners)
     pressed = None          # the button being held down
     room = {}               # a longer label a button must have room for (e.g. "Copied"), so it doesn't change size
 
@@ -8217,18 +8217,18 @@ class ConfirmBox(NotePaper, QDialog):
                 fill = T.danger if danger else T.red
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(shade(fill, .9) if down else shade(fill, 1.08) if hot else fill)
-                p.drawRoundedRect(br, 8, 8)
+                p.drawRoundedRect(br, 6, 6)
                 p.setPen(T.on_danger if danger else T.on_accent)
             else:
                 p.setPen(QPen(T.edge, 1))
                 p.setBrush(shade(T.paper_light, .9) if down else T.paper_light if hot else Qt.BrushStyle.NoBrush)
-                p.drawRoundedRect(br.adjusted(.5, .5, -.5, -.5), 8, 8)
+                p.drawRoundedRect(br.adjusted(.5, .5, -.5, -.5), 6, 6)
                 p.setPen(T.ink)
             if self.focus_key == key:
                 p.save()
                 p.setPen(QPen(T.red, 2))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRoundedRect(br.adjusted(-3, -3, 3, 3), 10, 10)
+                p.drawRoundedRect(br.adjusted(-3, -3, 3, 3), 8, 8)
                 p.restore()
             font = QFont(self.app.fonts.hand)
             font.setWeight(QFont.Weight.DemiBold if key == "yes" else QFont.Weight.Normal)
@@ -8697,7 +8697,7 @@ def paper_menu(app, parent):
         m.setFont(app.fonts.hand_small)
         m.setStyleSheet(
             f"QMenu {{ background: rgba(24, 23, 21, 250); color: {T.ink.name()}; border: 1px solid {T.edge.name()};"
-            f" border-radius: 10px; padding: 5px; }}"
+            f" border-radius: 8px; padding: 5px; }}"
             f" QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; }}"
             f" QMenu::item:selected {{ background: {T.paper_light.name()}; color: {T.ink.name()}; }}"
             f" QMenu::item:disabled {{ color: {T.faint.name()}; }}"
@@ -9290,7 +9290,7 @@ class App:
         T = self.T
         self.qapp.setStyleSheet(
             f"QToolTip {{ background: {T.paper_light.name()}; color: {T.ink.name()}; border: 1px solid {T.edge.name()};"
-            f" border-radius: 7px; padding: 5px 9px; font-family: '{self.fonts.hand.family()}'; font-size: 12.5px; }}"
+            f" border-radius: 6px; padding: 5px 9px; font-family: '{self.fonts.hand.family()}'; font-size: 12.5px; }}"
             if T.modern else "")
 
     def refont(self):

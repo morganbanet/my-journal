@@ -143,7 +143,7 @@ object Look {
         maxLines = 1; ellipsize = TextUtils.TruncateAt.END
     }
 
-    fun title(ctx: Context, s: String) = text(ctx, s, if (p.modern) 24f else 40f, p.ink, script).apply {
+    fun title(ctx: Context, s: String) = text(ctx, s, if (p.modern) 22f else 40f, p.ink, script).apply {
         maxLines = 1; ellipsize = TextUtils.TruncateAt.END; includeFontPadding = true
     }
     fun subtitle(ctx: Context, s: String) = text(ctx, s, if (p.modern) 13.5f else 14.5f, p.pencil, serif)
@@ -156,11 +156,33 @@ object Look {
     private fun ripple(color: Int) =
         RippleDrawable(ColorStateList.valueOf(color), null, GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = 8f })
 
-    /** Red ink you can tap, like the journal's links. */
-    fun link(ctx: Context, s: String, sp: Float = BIG, onTap: () -> Unit) = text(ctx, s, sp, p.red).apply {
+    /** Red ink you can tap, like the journal's links (in Modern, an outlined button, as on your PC). */
+    fun link(ctx: Context, s: String, sp: Float = BIG, onTap: () -> Unit) = if (p.modern) ghost(ctx, s, onTap)
+    else text(ctx, s, sp, p.red).apply {
         isClickable = true; isFocusable = true
         setOnClickListener { onTap() }
         background = ripple(withAlpha(p.red, 40))
+    }
+
+    /** Words as a button says them in Modern: a capital at the start ("Make a strong one"), even when they change. */
+    private object Sentence : android.text.method.TransformationMethod {
+        override fun getTransformation(source: CharSequence?, view: View?): CharSequence =
+            if (source.isNullOrEmpty()) source ?: "" else source[0].uppercase() + source.subSequence(1, source.length)
+        override fun onFocusChanged(view: View?, sourceText: CharSequence?, focused: Boolean, direction: Int,
+                                    previouslyFocusedRect: android.graphics.Rect?) {}
+    }
+
+    /** Modern: an outlined button (Copy, Delete this login…), lit a little while held. */
+    fun ghost(ctx: Context, s: String, onTap: () -> Unit) = TextView(ctx).apply {
+        text = s; textSize = 14f; typeface = hand; includeFontPadding = false; gravity = Gravity.CENTER
+        transformationMethod = Sentence
+        setTextColor(p.ink)
+        val bg = GradientDrawable().apply { cornerRadius = dp(ctx, 6f); setColor(Color.TRANSPARENT); setStroke(dpi(ctx, 1), p.line) }
+        background = RippleDrawable(ColorStateList.valueOf(p.leatherLight), bg, null)
+        val h = dpi(ctx, 8); val w = dpi(ctx, 13)
+        setPadding(w, h, w, h)
+        isClickable = true; isFocusable = true
+        setOnClickListener { onTap() }
     }
 
     fun withAlpha(c: Int, a: Int) = Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
@@ -191,11 +213,12 @@ object Look {
     private val DANGER = setOf("delete", "remove", "clear", "forget", "replace", "unpair")
     private fun modernButton(ctx: Context, s: String, main: Boolean, onTap: () -> Unit) = TextView(ctx).apply {
         text = s; textSize = 15f; gravity = Gravity.CENTER; includeFontPadding = false
+        transformationMethod = Sentence
         val danger = main && s.substringBefore(' ').lowercase() in DANGER
         typeface = if (main) semi else hand
         setTextColor(if (!main) p.ink else if (danger) c("#2b0c07") else p.onAccent)
         val bg = GradientDrawable().apply {
-            cornerRadius = dp(ctx, 8f)
+            cornerRadius = dp(ctx, 6f)
             if (main) setColor(if (danger) p.danger else p.red)
             else { setColor(Color.TRANSPARENT); setStroke(dpi(ctx, 1), p.line) }
         }
@@ -223,6 +246,12 @@ object Look {
         // (one line swaps out the dots, so a password is hidden again after it)
         if (secret) transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
         typeface = hand                                  // (a password's inputType switches it to monospace)
+        if (p.modern) {                                  // Modern: a box with a fine line round it (no ruled line to write on)
+            background = GradientDrawable().apply { cornerRadius = dp(ctx, 6f); setColor(p.paper); setStroke(dpi(ctx, 1), p.line) }
+            val h = dpi(ctx, 9); val w = dpi(ctx, 11)
+            setPadding(w, h, w, h)
+            textSize = 15f
+        }
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
 
@@ -257,7 +286,7 @@ object Look {
         isClickable = true; isFocusable = true
         setOnClickListener { onTap() }
         background = RippleDrawable(ColorStateList.valueOf(if (p.modern) p.leatherLight else p.select), null,
-            GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(ctx, if (p.modern) 8f else 4f) })
+            GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(ctx, if (p.modern) 6f else 4f) })
     }
 }
 
@@ -350,16 +379,8 @@ class PageBackground(private val ctx: Context) : android.graphics.drawable.Drawa
         val p = Look.p
         val b = bounds
         val w = b.width().toFloat(); val h = b.height().toFloat()
-        if (p.modern) {                                    // Modern: the window, and the page a panel on it, with a fine line
+        if (p.modern) {                                    // Modern: one flat window, as on your PC
             c.drawColor(p.leather)
-            val m = d(8f)
-            val r = RectF(m, top + m, w - m, h - m)
-            paint.style = Paint.Style.FILL; paint.color = p.paper
-            c.drawRoundRect(r, d(12f), d(12f), paint)
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = d(1f); paint.color = p.line
-            r.inset(d(.5f), d(.5f))
-            c.drawRoundRect(r, d(12f), d(12f), paint)
-            paint.style = Paint.Style.FILL
             return
         }
         // the cover
@@ -516,7 +537,7 @@ object Ask {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, Look.dpi(act, 18), pad, Look.dpi(act, 16))
             background = GradientDrawable().apply {
-                if (p.modern) { setColor(p.paper); cornerRadius = Look.dp(act, 14f); setStroke(Look.dpi(act, 1), p.line) }
+                if (p.modern) { setColor(p.paper); cornerRadius = Look.dp(act, 8f); setStroke(Look.dpi(act, 1), p.line) }
                 else {
                     setColor(p.paperLight); cornerRadius = Look.dp(act, if (p.cafe) 10f else 4f)
                     setStroke(Look.dpi(act, 1), Look.withAlpha(p.paperShade, 255))
@@ -581,7 +602,7 @@ fun chip(ctx: Context, label: String, chosen: Boolean, onTap: () -> Unit) = Look
     val h = Look.dpi(ctx, 3); val w = Look.dpi(ctx, 9)
     setPadding(w, h, w, h)
     background = GradientDrawable().apply {
-        cornerRadius = Look.dp(ctx, if (Look.p.modern) 8f else 5f)
+        cornerRadius = Look.dp(ctx, if (Look.p.modern) 6f else 5f)
         if (Look.p.modern) { setColor(if (chosen) Look.p.leatherLight else Color.TRANSPARENT); setStroke(Look.dpi(ctx, 1), Look.p.line) }
         else if (chosen) { setColor(Look.p.select); setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.ink, 90)) }
         else setStroke(Look.dpi(ctx, 1), Look.withAlpha(Look.p.pencil, 90))
