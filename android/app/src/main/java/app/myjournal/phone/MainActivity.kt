@@ -279,12 +279,9 @@ class MainActivity : PageActivity() {
         for ((key, members) in shown.groupBy { groupKey(it) }) {
             val open = searching || key !in closed
             val name = if (key.isEmpty()) "no group" else names[key] ?: key
-            val m = Look.p.modern                          // (Modern: a chevron and SMALL CAPITALS)
-            val arrow = Arrow(this, open, if (m) Look.p.faint else if (key.isEmpty()) Look.p.pencil else Look.p.red)
-            val label = if (m) Look.head(this, name).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-                else Look.one(this, name, Look.BIG, if (key.isEmpty()) Look.p.pencil else Look.p.ink)
-            val count = if (m) Look.text(this, members.size.toString(), 12f, Look.p.faint) else Look.small(this, members.size.toString())
-            val row = Look.row(this, arrow, label, count, gap = 8)
+            val arrow = Arrow(this, open, if (key.isEmpty()) Look.p.pencil else Look.p.red)
+            val label = Look.one(this, name, Look.BIG, if (key.isEmpty()) Look.p.pencil else Look.p.ink)
+            val row = Look.row(this, arrow, label, Look.small(this, members.size.toString()), gap = 8)
             out.add(Look.tappable(this, row) {
                 if (!searching) { if (key in closed) closed.remove(key) else closed.add(key); showList(keepScroll = true) }
             }.apply { layoutParams = Sheet.LP(indent = Look.dpi(this@MainActivity, -6)) })
@@ -385,8 +382,7 @@ class MainActivity : PageActivity() {
                     show.text = if (pwShown) "hide" else "show"
                 }
                 add(Look.row(this, show, Look.link(this, "copy") { copy(f.text.toString(), true) },
-                    Look.link(this, "make a strong one") { remake(f) { if (!pwShown) show.performClick() } },
-                    gap = if (Look.p.modern) 8 else 24), indent = 88)
+                    Look.link(this, "make a strong one") { remake(f) { if (!pwShown) show.performClick() } }, gap = 24), indent = 88)
             }
             f.addTextChangedListener(watcher)
         }
@@ -485,11 +481,10 @@ class MainActivity : PageActivity() {
         val o = Maker.opts(store)
         var secret = Maker.make(this, o)
         val tabs = listOf("password", "passphrase").map { k ->
-            if (Look.p.modern) chip(this, k.replaceFirstChar { it.uppercase() }, k == o.kind) { o.kind = k; Maker.keep(store, o); showMaker() }
-            else if (k == o.kind) Look.text(this, k, Look.BIG, Look.p.ink).apply { paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG }
+            if (k == o.kind) Look.text(this, k, Look.BIG, Look.p.ink).apply { paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG }
             else Look.link(this, k) { o.kind = k; Maker.keep(store, o); showMaker() }
         }
-        add(Look.row(this, *tabs.toTypedArray(), gap = if (Look.p.modern) 8 else 26))
+        add(Look.row(this, *tabs.toTypedArray(), gap = 26))
         val shown = Look.lines(this, secret, 19f, Look.p.ink).apply { typeface = android.graphics.Typeface.MONOSPACE }
         add(shown, skip = 1)
         val info = Look.one(this, "", Look.SMALL, Look.p.pencil)
@@ -559,29 +554,24 @@ class MainActivity : PageActivity() {
     }
 
     // ---------------------------------------------------------------- the theme
-    /** Classic, Rustic, Café or Modern, as in the journal's Settings: your PC's until you choose one here. */
+    /** Classic, Rustic or Café, as in the journal's Settings: your PC's until you choose one here. */
     private fun showThemes() {
         screen = Screen.THEME
         clear()
         heading("Theme", "how your pages look", back = allLogins())
         val chosen = store.state().optString("theme")
         val pc = store.paired()?.theme ?: "classic"
-        val sel = if (Look.p.modern) Look.p.leatherLight else Look.withAlpha(Look.p.select, 170)
         fun pick(key: String) { store.setState { it.put("theme", key) }; Look.init(this); root.invalidate(); showThemes() }
         fun option(name: String, blurb: String, on: Boolean, key: String) {
             val row = Look.row(this, Look.text(this, name, Look.BIG, Look.p.ink), Look.wide(Look.one(this, blurb, Look.SMALL, Look.p.pencil)), gap = 14)
             add(Look.tappable(this, row) { pick(key) }.apply {
                 if (on) background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(sel); cornerRadius = Look.dp(context, if (Look.p.modern) 8f else 4f)
+                    setColor(Look.withAlpha(Look.p.select, 170)); cornerRadius = Look.dp(context, 4f)
                 }
             }, indent = -6)
         }
         option("As on ${pcName()}", Look.theme(pc).name, chosen.isEmpty(), "")
         for (t in Look.THEMES) option(t.name, t.blurb, chosen == t.key, t.key)
-        if (Look.p.modern) {                               // (Modern is always dark, with no lines to choose)
-            add(Look.small(this, "Modern is always dark, without ruled lines."), skip = 1)
-            return
-        }
         // dark pages: as your phone is (its dark theme), always, or never
         val dark = store.state().optString("dark")
         add(Look.text(this, "Dark pages"), skip = 1)
@@ -591,7 +581,7 @@ class MainActivity : PageActivity() {
                 store.setState { it.put("dark", value) }; Look.init(this); root.invalidate(); showThemes()
             }.apply {
                 if (dark == value) background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(sel); cornerRadius = Look.dp(context, if (Look.p.modern) 8f else 4f)
+                    setColor(Look.withAlpha(Look.p.select, 170)); cornerRadius = Look.dp(context, 4f)
                 }
             }, indent = -6)
         }

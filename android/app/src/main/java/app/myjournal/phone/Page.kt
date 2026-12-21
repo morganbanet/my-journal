@@ -92,10 +92,7 @@ abstract class PageActivity : Activity() {
         h.addView(if (right == null) t else Look.row(this, Look.wide(t), right).apply { gravity = Gravity.CENTER_VERTICAL })
         var subView: TextView? = null
         if (sub != null) {
-            subView = Look.subtitle(this, sub).apply {           // (Modern: just under the title, as on your PC)
-                gravity = if (Look.p.modern) Gravity.START else Gravity.END
-                setPadding(0, if (Look.p.modern) Look.dpi(context, 4) else 0, 0, Look.dpi(context, if (Look.p.modern) 8 else 2))
-            }
+            subView = Look.subtitle(this, sub).apply { gravity = Gravity.END; setPadding(0, 0, 0, Look.dpi(context, 2)) }
             h.addView(subView)
         }
         body.addView(h, Sheet.LP())
