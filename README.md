@@ -1,10 +1,12 @@
 # My Journal
 
 A desktop journal for Windows and Linux that looks like a leather-bound book lying open on your screen.
-The window *is* the book: there's no frame or box around it. You see only worn leather, hand-torn
-parchment pages poking out unevenly at the edges and a frayed ribbon bookmark, all drawn with smooth,
-anti-aliased edges and text. Pages turn smoothly, in step with your screen
-whatever its refresh rate (60 Hz, 144 Hz, 240 Hz…).
+The window *is* the book: there's no frame or box around it. You see only the leather cover, the edges of
+the pages and a ribbon bookmark, all drawn with smooth, anti-aliased edges and text. Pages turn smoothly,
+in step with your screen whatever its refresh rate (60 Hz, 144 Hz, 240 Hz…).
+
+Besides the journal itself, it has to-do and shopping lists, sticky notes for your desktop, and a password
+book that fills in your logins in the browser and keeps a copy of them on your Android phone.
 
 ![The journal in the Classic theme](docs/screenshots/journal-classic.png)
 
@@ -30,7 +32,15 @@ whatever its refresh rate (60 Hz, 144 Hz, 240 Hz…).
 
 *(Everything in these screenshots is made up.)*
 
-## Run it
+## Download
+
+Everything's on the [latest release](https://github.com/morganbanet/my-journal/releases/latest):
+
+- **Windows:** `my-journal-setup-<version>.exe`. Run it to install; it doesn't need Python, or an admin password. See **Windows installer** below for what it does, and for the warning Windows may show the first time.
+- **Linux** (Ubuntu 24.04 or newer, Debian 13, Linux Mint 22, Pop!_OS 24.04 and others as new): `my-journal_<version>_amd64.deb`. See **Linux** below.
+- **Android** (11 or later): `my-journal-phone.apk`, a copy of your logins that fills them in on your phone. The easiest way to get it is from My Journal on your PC: see **Your phone (Android)** below.
+
+## Run it from the source
 
 It needs Python 3 and PySide6 (Qt for Python). Install PySide6 once:
 
@@ -51,9 +61,9 @@ python3 -m pip install PySide6 cryptography secretstorage
 python3 journal.pyw
 ```
 
-## Installer (for sharing)
+## Windows installer
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.10.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+The [latest release](https://github.com/morganbanet/my-journal/releases/latest) has `my-journal-setup-<version>.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python. (To make it yourself, see **Building it** below.)
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -114,7 +124,7 @@ It makes `installer/Output/my-journal_<version>_amd64.deb`.
 - **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
 - **Turn pages**: click the curled corner at the bottom of a page, press Page Up / Page Down, or use the scroll wheel (down for the next pages, up for the ones before), anywhere over the book. Each notch turns one spread, straight away, even while the last page is still turning; flick the wheel and the pages riffle through, the faster you scroll the further they go. A flick forwards from earlier pages stops at today (scroll on to carry on past it). Scrolling the other way stops a flick, or turns back a page that's still in the air. Click the corner again while a page turns and another follows it.
 - **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme) always takes you back to today's page, from anywhere in the book.
-- **Tabs**: the coloured tabs on the right side switch between **Journal**, **To-Do**, **Sticky Notes** and **Settings**.
+- **Tabs**: the coloured tabs on the right side switch between **Journal**, **To-Do**, **Sticky Notes**, **Passwords** and **Settings**.
 - **Move the book**: drag it by the leather cover. Right-click the cover for more options.
 - **Minimize / close**: the two small brass buttons in the top-right corner of the cover. Closing the book doesn't quit the app: it keeps running in the system tray (see below).
 
@@ -127,10 +137,10 @@ The To-Do page has two lists: **Today** and **Soon**, each with its own "add a t
 
 - **Moving tasks:** drag a task by its words to the other list (or onto the shopping note), or up and down within its own. A red line shows where it'll go, and the list it'll land in lights up. Right-click → **Move to Today**, **Move to Soon** or **Move to Shopping** does the same. Tasks from before there were lists are on Today.
 
-- **When it was done:** ticking a task off notes when you did it, pencilled in at the end of its line on the Done page: *today, 21:42*, *yesterday, 9:05 am*, *14 Dec, 18:30*, or the year too for older ones. Unticking it (click its box again) puts it back on the list and forgets the time. Tasks ticked off before this version have no time.
+- **When it was done:** ticking a task off notes when you did it. On the Done page it sits under the day you did it, with the time (*21:42*, or *9:42 pm*) pencilled in at the end of its line. Unticking it (click its box again) puts it back on the list and forgets the time.
 - **Newest at the top:** click **oldest at the top** at the top of the Done page to switch it to **newest at the top**, so what you finished most recently comes first. Click again to switch back. The To-Do list itself stays in the order you wrote it.
 - **Editing:** click a task's words to change them (Enter keeps the change, Esc leaves it as it was). Double-click a crossed-off task to change it.
-- **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**; **Got it** / **Not got yet** on the shopping list) and **Delete**.
+- **Right-click a task**, on either page, for **Edit**, **Mark as done** (or **Not done yet**; **Got it** / **Not got yet** on the shopping list) and **Delete**. On the shopping list, once something's ticked off, it also has **Archive ticked-off shopping** and **Clear ticked-off shopping**.
 - **Deleting:** **Delete** in that menu, or the × at the end of a task's line when you point at it. It always asks first.
 - **Find** (**Ctrl+F** on the To-Do pages, or **find** at the top of the To-Do page): the same kind of Find box as the journal's. Type words from a task, or when it was done (*yesterday*, *14 Dec*), and it lists every task that matches: still to do, on the shopping list, crossed off and archived, each saying which and when it was added and done, and anything on a past shopping list, with when that list was archived. Pick one and the book turns to it and highlights it for a moment.
 - **Archive:** crossed-off tasks stay on the To-Do page until you archive or clear them. Once something's crossed off, **archive crossed-off tasks** and **clear crossed-off tasks** appear under the lists. Archiving moves them to the **Done** page, on the right, with when you did them, grouped by day under headings like the To-Do page's (**Today**, **Yesterday**, **Tuesday 15 December**…), each with how many you did and the time beside each task. Right-click a crossed-off task → **Archive** puts just that one away. On the Done page, right-click → **Back to the To-Do page** brings one back (still crossed off), and ticking its box again puts it back on your list to do.
@@ -216,12 +226,12 @@ To build the app yourself, see [android/README.md](android/README.md).
 My Journal lives in the system tray (by the clock) and keeps running when you close the book.
 
 - Click the tray icon to open your journal.
-- Right-click it to make a new sticky note, **show all sticky notes**, **hide all sticky notes**, or quit.
+- Right-click it to open your journal, lock it (**Lock journal**), make a new sticky note, **show all sticky notes**, **hide all sticky notes**, or quit.
 - To quit completely, choose **Quit My Journal** from the tray menu, or right-click the book.
 - Opening the app again while it's running just brings the book back up, so there's only ever one copy.
 - If you don't see the icon, Windows may have tucked it under the **^** arrow next to the clock. You can drag it out onto the taskbar to keep it in view.
 
-### Settings
+## Settings
 
 - **Theme**: *Classic* (the default: chestnut leather, neat cream pages), *Rustic* (worn leather, torn parchment) or *Café* (a kraft cover with a cloth spine and copper corners, pages held down with washi tape, a coffee cup on the title page and a tea-bag tag for a bookmark).
 - **Ruled lines** and **Margin line**: turn the lines on the pages on or off.
@@ -233,7 +243,7 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 - **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.
 - **Volume**: the typing sounds and the page turn sound each have their own slider, next to their switch. You hear a key or a page as you slide it. A sound's slider fades while that sound is off, and you can still set it then. The sticky-note and shopping-list sounds follow the page turn's volume (the shopping list's is off when the page turn sound is).
 
-The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Its **Backups** section has **export a backup** and **import a backup** (see below), and **Your phone** has **get the phone app** and **pair a phone** (see **Your phone (Android)** above).
+The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Under **Lock it with your password when…** you choose when it locks itself (see **Locking it with your password** below). Its **Backups** section has **export a backup** and **import a backup** (see below), and **Your phone** has **get the phone app** and **pair a phone** (see **Your phone (Android)** above).
 
 ## Your data
 

@@ -10,6 +10,7 @@ Plain Kotlin and Android's own APIs (no AndroidX). The only library is Google's 
 | `Store.kt` | what the phone keeps (sealed), its keys in Android's keystore, and the logins while they're open (`Session`) |
 | `Sync.kt` | finding your PC on the Wi-Fi and syncing with it; the background sync job |
 | `Sites.kt` | which logins are for which website (the same rules as the browser extension) |
+| `Maker.kt` | the password maker: passwords and passphrases, with the same choices as on your PC |
 | `Autofill.kt`, `FillActivities.kt` | the autofill service, and its unlock and **Pick a login…** pages |
 | `Page.kt`, `MainActivity.kt`, `Look.kt` | the app's pages, laid out on ruled paper like the journal's Passwords pages, in its three themes |
 
