@@ -26,10 +26,12 @@ import hashlib
 import hmac
 import base64
 import ctypes
+import gc
+import threading
 
-from PySide6.QtCore import QProcess, QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, Signal, QElapsedTimer, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QVariantAnimation, QAbstractAnimation, QEasingCurve, QLocale, QTime
+from PySide6.QtCore import QProcess, QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, Signal, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QAbstractAnimation, QCoreApplication, QEasingCurve, QLocale, QTime
 from PySide6.QtGui import (QDesktopServices, QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
-                           QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF,
+                           QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF, QBrush,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
                            QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QTextOption, QMouseEvent)
 from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
@@ -47,7 +49,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.9"
+APP_VERSION = "1.3.10"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -1247,7 +1249,7 @@ def paint_washi_strip(p, cx, cy, tw, th, angle, col, dots, seed):
     tape = make_path(top + rgt + bot + lft)
     p.fillPath(tape.translated(0, 1.5), qc("#000000", 18))
     p.fillPath(tape, qc(mix(col, QColor("#ffffff"), .35), 175))
-    p.setClipPath(tape)
+    p.setClipPath(tape, Qt.ClipOperation.IntersectClip)          # (never past the page's own edge)
     p.setPen(Qt.PenStyle.NoPen)
     if dots:
         p.setBrush(qc("#ffffff", 150))
@@ -1641,7 +1643,7 @@ class Store:
         self.journal = {}   # "YYYY-MM-DD" -> text
         self.todos = []     # {id, text, done, created}
         self.notes = []     # {id, text, color, x, y, w, h, visible, pinned}
-        self.shop_lists = []    # archived shopping lists, kept as they were: {id, archived, items: [{text, got}]}
+        self.shop_lists = []    # archived shopping lists: {id, archived, items: [{text, got}]} (before 1.3.10, not all got)
         self.vault = None   # saved logins: sealed with the Passwords password, base64
         self.vault_key = None   # ...and the key that opens them, base64: kept inside the journal, so Passwords
                                 # open whenever the journal does (no second password)
@@ -2033,6 +2035,310 @@ def measure_baseline(font, line_h):
     return line_h * 0.8
 
 
+# ---------------------------------------------------------------- movement
+class Refreshes(threading.Thread):
+    """Windows: says each time a screen refreshes. (A thread of its own, which does nothing but wait for that.)"""
+
+    def __init__(self, tell):
+        super().__init__(name="screen refreshes", daemon=True)
+        self.tell = tell
+        self.on = threading.Event()
+        self.window = 0                              # the window whose screen it goes by
+        self.failed = -1e9                           # when it last couldn't tell (the screen was asleep, say)
+        self.start()
+
+    def follow(self, window):
+        self.window = window
+        self.on.set()
+
+    def rest(self):
+        self.on.clear()
+
+    def run(self):
+        class Monitor(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_uint32), ("at", ctypes.c_int32 * 4), ("work", ctypes.c_int32 * 4),
+                        ("flags", ctypes.c_uint32), ("name", ctypes.c_wchar * 32)]
+
+        class Adapter(ctypes.Structure):
+            _fields_ = [("dc", ctypes.c_void_p), ("handle", ctypes.c_uint32), ("luid", ctypes.c_uint32 * 2),
+                        ("source", ctypes.c_uint32)]
+
+        class Wait(ctypes.Structure):
+            _fields_ = [("adapter", ctypes.c_uint32), ("device", ctypes.c_uint32), ("source", ctypes.c_uint32)]
+
+        user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+        user.MonitorFromWindow.restype = gdi.CreateDCW.restype = ctypes.c_void_p
+        user.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi.CreateDCW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_void_p]
+        gdi.DeleteDC.argtypes = [ctypes.c_void_p]
+        while True:
+            self.on.wait()
+            window, mon, ad = self.window, Monitor(size=ctypes.sizeof(Monitor)), Adapter()
+            ok = user.GetMonitorInfoW(user.MonitorFromWindow(window, 2), ctypes.byref(mon))
+            if ok:
+                ad.dc = gdi.CreateDCW(None, mon.name, None, None)
+                ok = bool(ad.dc) and gdi.D3DKMTOpenAdapterFromHdc(ctypes.byref(ad)) == 0
+                if ad.dc:
+                    gdi.DeleteDC(ad.dc)
+            wait, quick = Wait(ad.handle, 0, ad.source), 0
+            while ok and self.on.is_set() and self.window == window:
+                t = time.perf_counter()
+                failed = gdi.D3DKMTWaitForVerticalBlankEvent(ctypes.byref(wait))
+                quick = quick + 1 if time.perf_counter() - t < 2e-4 else 0
+                if failed or quick > 30:             # (coming straight back every time: it isn't really waiting)
+                    ok = False
+                    break
+                self.tell()
+            if ad.handle:
+                gdi.D3DKMTCloseAdapter(ctypes.byref(ctypes.c_uint32(ad.handle)))
+            if not ok:
+                self.failed = time.monotonic()
+                self.on.clear()
+                self.tell()                          # (whoever's listening goes by the clock instead)
+
+
+class Beat(QObject):
+    """What everything that moves keeps time by: a beat for each refresh of the screen the book's on, be it 60 a
+    second or 240. (Qt's own animations tick every 16 ms whatever the screen, so most screens show one frame for
+    one refresh and the next for two, and movement judders.)
+
+    A PC that can't draw in time for every refresh draws for every second one, or third, so movement stays even.
+    If something holds it up for a moment, things carry on from where they were, with no jump."""
+    _beat = Signal()
+    one = None
+
+    def __init__(self):
+        super().__init__()
+        self.moving, self.fresh = [], set()          # what's moving, and what's only just started to
+        self.window = None                           # the book: its screen sets the time
+        self.running = self.due = False
+        self.period, self.every = 1 / 60, 1          # seconds between refreshes, and how many go by for each frame
+        self.at = self.last = self.began = 0.0       # the latest refresh, the one we last drew for, the first
+        self.gaps, self.took = [], []                # time between the last few frames, and how long each took to draw
+        self.hurried = False                         # ...and it's getting to be too long
+        self.short = self.lent = 0                   # frames with too little time to get the next pages ready in
+        self.count = 0
+        self.refreshes = None
+        self._beat.connect(self._on_beat, Qt.ConnectionType.QueuedConnection)
+        self.timer = QTimer(self)                    # Linux, or a screen Windows can't tell us about: by the clock
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._by_clock)
+        self.guard = QTimer(self)                    # never stuck half way, whatever becomes of the screen
+        self.guard.setInterval(60)
+        self.guard.timeout.connect(self._stuck)
+
+    @classmethod
+    def get(cls):
+        if cls.one is None:
+            cls.one = cls()
+        return cls.one
+
+    @classmethod
+    def busy(cls):
+        """Is anything moving? (Things that can wait, like saving, wait until it's not.)"""
+        return bool(cls.one and cls.one.moving)
+
+    def add(self, thing):
+        """Move this along on every beat: it has a step(seconds), which says whether there's further to go."""
+        if thing not in self.moving:
+            self.moving.append(thing)
+            self.fresh.add(id(thing))
+        if not self.running:
+            self._start()
+
+    def drop(self, thing):
+        if thing in self.moving:
+            self.moving.remove(thing)
+
+    def _start(self):
+        w = self.window
+        screen = (w.screen() if w is not None else None) or QGuiApplication.primaryScreen()
+        rate = screen.refreshRate() if screen else 60
+        self.period = 1 / (rate if 20 <= rate <= 1000 else 60)
+        self.running, self.due = True, False
+        self.at = self.last = self.began = time.perf_counter()
+        self.took.clear()
+        self.gaps = [self.period * self.every] * 2
+        self.short = self.count = 0
+        gc.disable()                                 # (Python tidies its memory between movements, not during them)
+        self._urgent(True)
+        if IS_WIN and w is not None and w.isVisible() and QGuiApplication.platformName() == "windows" \
+                and (self.refreshes is None or time.monotonic() - self.refreshes.failed > 300):
+            if self.refreshes is None:
+                self.refreshes = Refreshes(self._tell)
+            self.refreshes.follow(int(w.winId()))
+            self.guard.start()
+        else:
+            self._aim()
+
+    def _stop(self):
+        self.running = False
+        if self.refreshes is not None:
+            self.refreshes.rest()
+        self.guard.stop()
+        self.timer.stop()
+        self.fresh.clear()
+        self._urgent(False)
+        gc.enable()
+
+    @staticmethod
+    def _urgent(on):
+        """Windows: draw ahead of whatever else the PC's busy with, while something moves."""
+        if not IS_WIN:
+            return
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentThread.restype, k.SetThreadPriority.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_int]
+        k.SetThreadPriority(k.GetCurrentThread(), 2 if on else 0)
+
+    def _tell(self):
+        """(On the other thread.) A refresh: pass it on, unless the last one's still waiting its turn."""
+        self.at = time.perf_counter()
+        if not self.due:
+            self.due = True
+            self._beat.emit()
+
+    def _aim(self):
+        """By the clock: the next refresh, on an even count from the first."""
+        gone = time.perf_counter() - self.began
+        self.count = max(self.count + 1, int(gone / self.period) + 1)
+        self.timer.start(max(1, round((self.count * self.period - gone) * 1000)))
+
+    def _by_clock(self):
+        self.at = self.began + self.count * self.period
+        self._on_beat()
+        if self.running:
+            self._aim()
+
+    def _stuck(self):
+        """Nothing heard from the screen for a while: carry on without it."""
+        if time.perf_counter() - self.at > .055:
+            self.at = time.perf_counter()
+            self._on_beat()
+
+    def _on_beat(self):
+        self.due = False
+        if not self.running:
+            return
+        if self.guard.isActive() and not self.refreshes.on.is_set():
+            self.guard.stop()                        # no word from the screen after all (over a remote desktop, say)
+            self.began, self.count = time.perf_counter(), 0
+            self._aim()
+        start, at, R = time.perf_counter(), self.at, self.period
+        gap = at - self.last                         # (from refresh to refresh, however late we heard of this one)
+        if gap < (self.every - .4) * R:              # (a slower PC: it's not drawing for this one)
+            return
+        n = round(gap / R)
+        if n and abs(gap - n * R) < .3 * R:
+            gap = n * R
+        self.last = at
+        self.gaps = self.gaps[-4:] + [gap]           # held up, just this once? Then don't jump; but if it's always this
+        gap = min(gap, max(.034, 2.5 * sorted(self.gaps)[len(self.gaps) // 2]))      # slow, things must still get there
+        for thing in list(self.moving):
+            dt = min(gap, self.every * R) if id(thing) in self.fresh else gap
+            self.fresh.discard(id(thing))
+            try:
+                more = thing.step(dt)
+            except RuntimeError:                     # (what it moved has gone)
+                more = False
+            except Exception:                        # (never stuck on it, beat after beat)
+                sys.excepthook(*sys.exc_info())
+                more = False
+            if not more:
+                self.drop(thing)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.UpdateRequest.value)     # on screen now, all together
+        if not self.moving:
+            self._stop()
+            return
+        self.took = self.took[-8:] + [time.perf_counter() - start]
+        by_time = sorted(self.took)
+        usual, long = by_time[len(by_time) * 2 // 3], by_time[-2:][0]      # (one slow frame doesn't mean a slow PC)
+        if len(self.took) > 4:
+            need = usual / R
+            self.hurried = need > .6 * self.every
+            if need > self.every * .95:
+                self.every = min(6, self.every + 1)
+                self.took.clear()
+            elif self.every > 1 and need < (self.every - 1) * .75 and self.lent <= 0:
+                self.every -= 1
+                self.took.clear()
+        self.lent -= 1
+        # time to spare: before the next refresh; or at a pinch, until the next frame has to be started if it's to be
+        # ready for its own
+        frame = self.every * R
+        soon, by = at + frame * .9, at + frame + max(0.0, frame * .8 - long)
+        for thing in list(self.moving):
+            if hasattr(thing, "meanwhile") and thing.meanwhile(soon, by):
+                self.short += 1                      # not enough: take the time of every other refresh for a while
+                if self.short > 4 and self.every == 1 and R < 1 / 90:
+                    self.every, self.lent, self.short = 2, 30, 0
+
+
+class Glide(QObject):
+    """A value moving from one number to another over a set time, in step with the screen (see Beat). Works like
+    Qt's QVariantAnimation."""
+    valueChanged = Signal(float)
+    finished = Signal()
+
+    def __init__(self, parent=None, ms=300, curve=QEasingCurve.Type.OutCubic):
+        super().__init__(parent)
+        self.ms, self.curve = ms, QEasingCurve(curve)
+        self.start_v, self.end_v, self.at, self.on = 0.0, 1.0, 0.0, False
+
+    def setDuration(self, ms):
+        self.ms = max(1, int(ms))
+
+    def duration(self):
+        return self.ms
+
+    def setStartValue(self, v):
+        self.start_v = float(v)
+
+    def startValue(self):
+        return self.start_v
+
+    def setEndValue(self, v):
+        self.end_v = float(v)
+
+    def endValue(self):
+        return self.end_v
+
+    def setEasingCurve(self, curve):
+        self.curve = QEasingCurve(curve)
+
+    def state(self):
+        return QAbstractAnimation.State.Running if self.on else QAbstractAnimation.State.Stopped
+
+    def currentTime(self):
+        return self.at if self.on else 0
+
+    def start(self):
+        self.at, self.on = 0.0, True
+        Beat.get().add(self)
+
+    def stop(self):
+        self.on = False
+        Beat.get().drop(self)
+
+    def to(self, v, frm):
+        """Off to v, from frm (wherever it had got to)."""
+        self.stop()
+        self.start_v, self.end_v = float(frm), float(v)
+        self.start()
+
+    def step(self, dt):
+        self.at = min(self.ms, self.at + dt * 1000)
+        k = self.at / self.ms
+        done = k >= 1.0
+        if done:
+            self.on = False
+        self.valueChanged.emit(self.start_v + (self.end_v - self.start_v) * self.curve.valueForProgress(k))
+        if done:
+            self.finished.emit()
+        return self.on                               # (what it finished may have set it going again)
+
+
 # ---------------------------------------------------------------- text you write on the page
 class LinedTextEdit(QTextEdit):
     """A transparent text box whose lines sit exactly on the page's ruled lines."""
@@ -2194,7 +2500,11 @@ class LinedTextEdit(QTextEdit):
         """(block layout, line) the cursor at pos is on. The end of a line that wraps onto the next is also
         where the next one starts: it counts as the end of the first (so clicking at the end of a page's last
         line keeps you on that page, and the page turns when what you type goes onto the next)."""
-        b = self.document().findBlock(pos)
+        return self.line_with(self.document(), pos)
+
+    @staticmethod
+    def line_with(doc, pos):
+        b = doc.findBlock(pos)
         if not b.isValid():
             return None, None
         bl, i = b.layout(), pos - b.position()
@@ -2254,34 +2564,42 @@ class LinedTextEdit(QTextEdit):
             b = b.next()
 
     def paint_page(self):
-        """A journal page: its ruled lines, then just its own lines of the day, each whole. (Qt's own drawing
-        would let the tails of letters on the line before a page's first poke in at its top, and clip those
-        on its last.)"""
-        pg, T = self.page, self.page.app.T
+        """A journal page, with what's selected on it and the cursor."""
+        self.page.book.page_painted()
+        doc, cur = self.document(), self.textCursor()
+        src = getattr(doc, "sel_from", None)
+        sel = src.textCursor() if src is not None and src in getattr(doc, "views", []) else cur
         p = QPainter(self.viewport())
+        self.paint_day(p, self.page, doc, self.dx, self.pinned, self.lines, self.hint,
+                       (sel.selectionStart(), sel.selectionEnd()),
+                       cur.position() if self.hasFocus() and self._blink_on else -1)
+        p.end()
+
+    @staticmethod
+    def paint_day(p, pg, doc, dx, off, count, hint="", sel=(0, 0), caret=-1, rules=True):
+        """The writing on a journal page: its ruled lines (if they're not there already), then just its own lines of
+        the day (count of them, from off down), each whole. (Qt's own drawing would let the tails of letters on the
+        line before a page's first poke in at its top, and clip those on its last.)"""
+        T, L = pg.app.T, pg.L
         p.setRenderHints(AA)
         p.save()
-        p.translate(-self.dx, 0)
-        if pg.app.settings["rules"]:
-            for k in range(self.lines):
-                pg.paint_rule(p, k * pg.L + pg.base + pg.rule_gap)
-        if self.hint and self.document().isEmpty():
+        p.translate(-dx, 0)
+        if rules and pg.app.settings["rules"]:
+            for k in range(count):
+                pg.paint_rule(p, k * L + pg.base + pg.rule_gap)
+        if hint and doc.isEmpty():
             p.setFont(pg.app.fonts.hand)
             p.setPen(T.faint)
-            p.drawText(QPointF(pg.x0, pg.base), self.hint)
+            p.drawText(QPointF(pg.x0, pg.base), hint)
         p.restore()
-        off, L = self.pinned, pg.L
         p.translate(0, -off)
         p.setPen(T.ink)                             # (letters and the cursor are drawn with the pen)
-        doc, lay, cur = self.document(), self.document().documentLayout(), self.textCursor()
+        lay = doc.documentLayout()
         # only lines starting on this page (a handwritten "g" on the line above the page's first reaches down
         # into it), drawn one at a time: Qt's own drawing takes a paragraph at a time, and which of its lines
         # it draws depends on whether something's selected
-        top, bottom = off - L / 2, off + (self.lines - .5) * L
-        src = getattr(doc, "sel_from", None)
-        sel = src.textCursor() if src is not None and src in getattr(doc, "views", []) else cur
-        s0, s1 = sel.selectionStart(), sel.selectionEnd()
-        caret = cur.position() if self.hasFocus() and self._blink_on else -1
+        top, bottom = off - L / 2, off + (count - .5) * L
+        s0, s1 = sel
 
         def x_at(ln, i):
             x = ln.cursorToX(i)
@@ -2307,13 +2625,12 @@ class LinedTextEdit(QTextEdit):
                         p.fillRect(QRectF(at.x() + min(x0, x1), y, abs(x1 - x0), ln.height()), T.select)
                     ln.draw(p, at)
                 if bs <= caret < bs + b.length():
-                    _, ln = self.caret_line(caret)
+                    _, ln = LinedTextEdit.line_with(doc, caret)
                     if ln is not None and top <= at.y() + ln.y() < bottom:
                         x = ln.cursorToX(caret - bs)
                         x = x[0] if isinstance(x, tuple) else x
                         p.fillRect(QRectF(at.x() + x, at.y() + ln.y(), 2, ln.height()), T.ink)
             b = b.next()
-        p.end()
 
     def paintEvent(self, e):
         if self.pinned is not None:
@@ -2384,23 +2701,36 @@ class DogEar:
         self.page, self.direction = page, direction
         self.size = self.SMALL
         self.hot = False
-        self.anim = QVariantAnimation(page)
-        self.anim.setDuration(200)
-        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.anim.valueChanged.connect(self._grow)
+        self.anim = None                             # (made when it first moves: most corners never do)
+
+    def area(self):
+        """The bit of the page it's drawn on."""
+        pg, r = self.page, int(self.BIG) + 14
+        return QRect(pg.w - r if pg.side == "right" else 0, pg.h - r, r, r)
 
     def _grow(self, v):
         self.size = float(v)
-        self.page.update()
+        self.page.update(self.area())
 
     def set_hot(self, hot):
         if hot == self.hot:
             return
         self.hot = hot
-        self.anim.stop()
-        self.anim.setStartValue(self.size)
-        self.anim.setEndValue(self.BIG if hot else self.SMALL)
-        self.anim.start()
+        if self.anim is None:
+            self.anim = Glide(self.page, 200)
+            self.anim.valueChanged.connect(self._grow)
+            self.anim.finished.connect(self._up)
+        self.anim.to(self.BIG if hot else self.SMALL, self.size)
+
+    def _up(self):
+        if self.hot:                                 # likely about to be clicked: have the pages ready
+            self.page.book.expect(self.direction)
+
+    def discard(self):
+        if self.anim is not None:
+            self.anim.stop()
+            self.anim.deleteLater()
+            self.anim = None
 
     def contains(self, pos):
         pg = self.page
@@ -2468,6 +2798,11 @@ class Content:
             w.hide()
             w.deleteLater()
         self.widgets = []
+        for anim in self.__dict__.get("anims", {}).values():
+            anim.stop()
+            anim.deleteLater()
+        self.glide_to = None
+        Beat.get().drop(self)
 
     def items(self):
         return []           # [(shape, key, action)]
@@ -2505,12 +2840,29 @@ class Content:
         y = tr.top() + (tr.height() - th) * (self.scroll / self.max_scroll if self.max_scroll else 0)
         return QRectF(tr.left(), y, tr.width(), th)
 
+    glide_to = None             # where the wheel's taking it, while it's still on its way there
+
     def set_scroll(self, v):
+        self.glide_to = None
+        self._scroll(v)
+
+    def _scroll(self, v):
         v = max(0.0, min(self.max_scroll, v))
         if v != self.scroll:
             self.scroll = v
             self.place()
             self.page.update()
+
+    def step(self, dt):
+        """Scrolling: most of the way there at once, then easing in (however often the screen refreshes)."""
+        if self.glide_to is None:
+            return False
+        to = self.glide_to = max(0.0, min(self.max_scroll, self.glide_to))
+        left = (to - self.scroll) * math.exp(-dt / .055)
+        self._scroll(to - left if abs(left) > .4 else to)
+        if abs(left) <= .4:
+            self.glide_to = None
+        return self.glide_to is not None
 
     def bar_drag_to(self, y):
         tr, th = self.bar_track(), self.bar_thumb().height()
@@ -2578,7 +2930,9 @@ class Content:
     def wheel(self, e):
         if self.max_scroll <= 0:
             return
-        self.set_scroll(self.scroll - e.angleDelta().y() / 120 * self.page.L * 2)
+        at = self.scroll if self.glide_to is None else self.glide_to
+        self.glide_to = max(0.0, min(self.max_scroll, at - e.angleDelta().y() / 120 * self.page.L * 2))
+        Beat.get().add(self)
 
 
 class JournalContent(Content):
@@ -2603,21 +2957,19 @@ class JournalContent(Content):
             else:
                 store.pop(key, None)
             app.schedule_save()
+            book.overlay.stale = book.flipping      # (typed on while a page turns over it)
             n = book.parts_of(self.date)
             if n != self.n_parts:                   # it now runs onto another page (or one less)
                 self.n_parts = n
                 book.pages_changed()
 
-        hint = "Dear diary…" if self.date == dt.date.today() and not self.part else ""
-        self.doc = doc = book.journal_doc(self.date, store.get(key, ""), lambda: LinedTextEdit.make_doc(pg, store.get(key, "")))
-        self.edit = LinedTextEdit(pg, "", changed, hint, doc=doc)
+        self.doc = self.open_doc()
+        self.edit = LinedTextEdit(pg, "", changed, self.hint(), doc=self.doc)
         self.lpp = book.lines_per_page()
-        self.edit.dx = int(pg.x0 - book.left.x0)
-        self.edit.setGeometry(self.edit.dx, pg.ty, pg.w, self.lpp * pg.L + pg.L // 2)   # + room for tails
+        self.edit.setGeometry(self.writing_rect())
+        self.edit.dx = self.edit.x()
         self.edit.pin(self.part * self.lpp * pg.L, self.lpp)
         self.edit.before_typing = self.stamp_if_new
-        if not getattr(doc, "stamps", None):
-            doc.stamps = StampHighlighter(doc, self.T.pencil)
         self.edit.cursorPositionChanged.connect(self.cursor_moved)
         self.edit.show()
         self.widgets.append(self.edit)
@@ -2628,9 +2980,62 @@ class JournalContent(Content):
         if self.edit is not None:
             self.edit.detach()
             self.edit.pinned = None
+        if self.corner:
+            self.corner.discard()
         super().teardown()
         if self.edit is not None:
             self.book.release_doc(self.date, self.doc)
+
+    def hint(self):
+        return "Dear diary…" if self.date == dt.date.today() and not self.part else ""
+
+    def open_doc(self):
+        """The day's text (shared by whatever shows it: the book's told when it's done with, release_doc)."""
+        text = self.app.store.journal.get(self.date.isoformat(), "")
+        doc = self.book.journal_doc(self.date, text, lambda: LinedTextEdit.make_doc(self.page, text))
+        if not getattr(doc, "stamps", None):
+            doc.stamps = StampHighlighter(doc, self.T.pencil)
+            doc.stamps.rehighlight()                # (now, not a moment later: a turning page shows it already)
+        return doc
+
+    def writing_rect(self):
+        """Where the writing goes on the page. (A right-hand page's is moved across: see make_doc.)"""
+        pg = self.page
+        return QRect(int(pg.x0 - self.book.left.x0), pg.ty, pg.w, self.lpp * pg.L + pg.L // 2)   # + room for tails
+
+    def lay_out(self):
+        """Get its writing ready to draw (paint_still), when the page isn't really there."""
+        self.lpp = self.book.lines_per_page()
+        self.doc = self.open_doc()
+        self.doc.setTextWidth(self.page.w)
+        self.doc.documentLayout().documentSize()
+
+    def paint_still(self, p, paper):
+        """The whole page with nothing live on it: how it looks as it's turned to, before it's really there. On this
+        paper: a picture of a page with no words yet (see blank), and where it goes."""
+        pg, r = self.page, self.writing_rect()
+        p.drawImage(paper[1], paper[0])
+        p.setRenderHints(AA)
+        self.paint_words(p)
+        p.translate(r.topLeft())
+        p.setClipRect(QRectF(0, 0, r.width(), r.height()), Qt.ClipOperation.IntersectClip)
+        LinedTextEdit.paint_day(p, pg, self.doc, r.x(), self.part * self.lpp * pg.L, self.lpp, self.hint(), rules=False)
+
+    def blank(self, p):
+        """The page with no words on it: all that's the same on every page, so it needs drawing only once."""
+        pg = self.page
+        self.lpp = self.book.lines_per_page()
+        self.corner = DogEar(pg, self.turn) if self.turn else None
+        self.paint_words = lambda p: None
+        pg.paint_sheet(p, self)
+        if self.app.settings["rules"]:
+            r = self.writing_rect()
+            p.save()
+            p.setClipRect(QRectF(r), Qt.ClipOperation.IntersectClip)
+            for k in range(self.lpp):
+                pg.paint_rule(p, r.y() + k * pg.L + pg.base + pg.rule_gap)
+            p.restore()
+        self.corner = None
 
     def line_of_cursor(self):
         """Which line of the day the cursor's on (0 = the day's first)."""
@@ -2650,13 +3055,18 @@ class JournalContent(Content):
             QTimer.singleShot(0, lambda: self.book.follow_writing(self.date))
 
     def paint(self, p):
+        if self.lpp:                                    # the ruled lines below the writing
+            self.page.draw_rules(p, 0, start_k=self.lpp)
+        self.paint_words(p)
+        if self.corner:
+            self.corner.paint(p)
+
+    def paint_words(self, p):
         pg, T, f, d = self.page, self.T, self.f, self.date
         if self.part:                                   # a day carrying on: no new date, just where it's from
             tw = pg.paint_header(p, "", f"{d:%A}, {d:%B} {d.day}, continued")
         else:
             tw = pg.paint_header(p, f"{d:%A}", f"{d:%B} {d.day}, {d.year}")
-        if self.lpp:                                    # the ruled lines below the writing
-            pg.draw_rules(p, 0, start_k=self.lpp)
         if d == dt.date.today() and not self.part:
             fm = QFontMetricsF(f.stamp)
             sw, sh = fm.horizontalAdvance("today") + 18, fm.height() + 6
@@ -2683,8 +3093,6 @@ class JournalContent(Content):
         p.setFont(f.num)
         p.setPen(T.pencil)
         p.drawText(QRectF(0, pg.h - 32, pg.w, 20), CENTER, str(self.page_no))
-        if self.corner:
-            self.corner.paint(p)
 
     STAMP_GAP = 30 * 60          # a new time stamp after this long away from the page (seconds)
 
@@ -2999,9 +3407,8 @@ def todo_menu(content, t, edit, e):
         for key, name in SECTIONS_TODO:
             if key != todo_section(t):
                 m.addAction(f"Move to {name}", lambda key=key: book.move_todo(t, key))
-    if shop:
-        m.addAction("Archive the whole list", book.archive_shopping)
     if shop and shopping_got(book.app):
+        m.addAction("Archive ticked-off shopping", book.archive_shopping)
         m.addAction("Clear ticked-off shopping", book.clear_shopping)
     if t["done"]:
         if t.get("archived"):
@@ -3700,7 +4107,7 @@ def list_stamp(iso):
 
 
 class ShopArchiveContent(Content):
-    """The To-Do pages turned to the shopping lists you've archived: each kept just as it was, a little note
+    """The To-Do pages turned to the shopping you've archived: each time's a list of its own, on a little note
     dated and timed, newest first. Two columns on each page; right-click one to put it back or delete it."""
     scrollbar = True
     GAP = 24
@@ -4696,6 +5103,21 @@ class ScrollingRows(Content):
         """A point on the page, as it'd be with the page unscrolled."""
         return QPointF(pos.x(), pos.y() + self.scroll)
 
+    def slide_knob(self, key, end, row, rows):
+        """Slide a switch over to on (1) or off (0): just its own row (or rows) is drawn again as it goes."""
+        def moved(v):
+            self.knob[key] = float(v)
+            pg = self.page
+            pg.update(QRectF(0, pg.row_top(row) - self.scroll - 4, pg.w, pg.L * rows + 12).toAlignedRect())
+        anim = self.anims.get(key)
+        if anim is None:
+            anim = self.anims[key] = Glide(self.page, 180)
+            anim.finished.connect(self.page.update)
+        else:
+            anim.valueChanged.disconnect()
+        anim.valueChanged.connect(moved)
+        anim.to(end, self.knob[key])
+
     def items(self):
         return [(r.translated(0, -self.scroll), key, action) for r, key, action in self.rows_items()]
 
@@ -4791,16 +5213,8 @@ class SettingsContent(ScrollingRows):
 
     def flip_toggle(self, key):
         on = self.app.toggle_setting(key)
-        anim = self.anims.get(key)
-        if anim is None:
-            anim = self.anims[key] = QVariantAnimation(self.page)
-            anim.setDuration(180)
-            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            anim.valueChanged.connect(lambda v, key=key: (self.knob.__setitem__(key, float(v)), self.page.update()))
-        anim.stop()
-        anim.setStartValue(self.knob[key])
-        anim.setEndValue(1.0 if on else 0.0)
-        anim.start()
+        i = next(i for i, (k, _, _) in enumerate(self.TOGGLES) if k == key)
+        self.slide_knob(key, 1.0 if on else 0.0, self.toggle_k + i * 2, 2)
 
     def paint_rows(self, p):
         pg, T, f, app = self.page, self.T, self.f, self.app
@@ -4889,16 +5303,8 @@ class AboutContent(ScrollingRows):
             end = 1.0 if self.app.settings.get(k) else 0.0
             if self.knob[k] == end:
                 continue
-            anim = self.anims.get(k)
-            if anim is None:
-                anim = self.anims[k] = QVariantAnimation(self.page)
-                anim.setDuration(180)
-                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-                anim.valueChanged.connect(lambda v, k=k: (self.knob.__setitem__(k, float(v)), self.page.update()))
-            anim.stop()
-            anim.setStartValue(self.knob[k])
-            anim.setEndValue(end)
-            anim.start()
+            row = next((i for i, r in enumerate(self.rows()) if r[0] == "switch" and r[4] == k), 0)
+            self.slide_knob(k, end, row, 1)
 
     def rows(self):
         """What's on the page, line by line: ("text", text, font, color) or ("links", [(key, text, action)])."""
@@ -5062,6 +5468,7 @@ class PageView(QWidget):
         self.ty = 104
         self.content = None
         self._paper = None
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)    # it's paper: nothing under it needs drawing
 
     def row_top(self, k):
         return self.ty + k * self.L
@@ -5092,7 +5499,7 @@ class PageView(QWidget):
         if self._paper is not None and self._paper.devicePixelRatio() == dpr:
             return self._paper
         T, w, h = self.app.T, self.w, self.h
-        pm = QPixmap(int(w * dpr), int(h * dpr))
+        pm = QPixmap(math.ceil(w * dpr), math.ceil(h * dpr))
         pm.setDevicePixelRatio(dpr)
         pm.fill(T.paper)
         p = QPainter(pm)
@@ -5157,11 +5564,17 @@ class PageView(QWidget):
         p.drawLine(QPointF(rx0, y + .5), QPointF(rx1, y + .5))
 
     def paintEvent(self, e):
+        self.book.page_painted()
         p = QPainter(self)
+        self.paint_sheet(p, self.content)
+        p.end()
+
+    def paint_sheet(self, p, content):
+        """The page and what's drawn on it (its text boxes draw themselves)."""
         p.setRenderHints(AA)
         p.drawPixmap(0, 0, self.paper())
         T = self.app.T
-        if self.app.settings["margin"] and self.content and self.content.lined:
+        if self.app.settings["margin"] and content and content.lined:
             pen = QPen(qc(T.margin, 200), 1.2)
             if T.cafe:
                 pen.setDashPattern([3, 3])
@@ -5169,12 +5582,11 @@ class PageView(QWidget):
             p.setPen(pen)
             x = self.x0 - 14.5
             p.drawLine(QPointF(x, 0), QPointF(x, self.h))
-        if self.content:
-            self.content.paint(p)
-            self.content.paint_scrollbar(p)
+        if content:
+            content.paint(p)
+            content.paint_scrollbar(p)
         if T.cafe:
             self.paint_washi(p)
-        p.end()
 
     def paint_washi(self, p):
         """A strip of patterned washi tape holding the top of the page down."""
@@ -5218,166 +5630,449 @@ class PageView(QWidget):
             self.book.wheel_turn(e)                 # the journal's pages turn
 
 
+class StandIn(QWidget):
+    """Never seen: pages that aren't out yet are drawn by way of this, so they're drawn just as real ones are. (On Linux,
+    letters are smoothed differently in a picture from how they are on a window's own pages.)"""
+    draw = None
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        self.draw(p)
+        p.end()
+
+
 # ---------------------------------------------------------------- the page-turn animation
+class Spread:
+    """What a pair of facing pages looks like, in the book: a still picture, lying on its side (see FlipOverlay)."""
+
+    def __init__(self, picture, made_of=None):
+        self.picture = picture
+        self.brush = QBrush(picture)
+        self.made_of = made_of                       # what it shows: when that's changed, it's out of date
+
+
+class Sheet:
+    """One sheet of paper on its way over the spine."""
+
+    def __init__(self, right, left, to_left, ms, spreads):
+        self.right, self.left = right, left          # what's on it (a Spread's page) lying on the right, and on the left
+        self.spreads = spreads                       # which spread that leaves the book open at: (right, left)
+        self.a = self.before = 0.0 if to_left else 1.0      # how far over it is: 0 lying on the right … 1 on the left
+        self.lean = 1.0 if to_left else -1.0         # which way it bends: its outer edge leads the way
+        self.go(to_left, ms, .35)
+
+    def go(self, to_left, ms, eager=0.0):
+        """Off to the left, or the right, from wherever it is. Eager: how briskly it sets off."""
+        self.to_left, self.since, self.frm, self.eager = to_left, 0.0, self.a, eager
+        self.ms = max(1.0, ms * abs((1.0 if to_left else 0.0) - self.a) ** .6)
+
+    def step(self, dt):
+        self.since += dt * 1000
+        self.before = self.a
+        u = min(1.0, self.since / self.ms)
+        far = (1 - self.eager) * (.5 - .5 * math.cos(math.pi * u)) + self.eager * math.sin(math.pi / 2 * u)
+        self.a = self.frm + ((1.0 if self.to_left else 0.0) - self.frm) * far
+        self.lean += ((1.0 if self.to_left else -1.0) - self.lean) * min(1.0, dt * 14)
+
+    @property
+    def down(self):
+        return self.since >= self.ms
+
+
 class FlipOverlay(QWidget):
-    """Draws the page as it turns over the spine, in perspective, at the screen's frame rate."""
+    """The pages turning over the spine: one, or a flutter of them when you flick the wheel. Each is a bent sheet
+    seen in perspective, lit as it turns.
+
+    It has to be quick, to keep up with any screen. While pages turn, the book under them is one still picture, and
+    from one frame to the next only what's changed is drawn. And it's all drawn lying on its side, then stood up:
+    that makes each upright strip of a page a row of pixels, and rows are what a processor is fast at."""
+    BEND = .75                   # how much a page bends (radians at its outer edge)
+    PIECES = 22                  # the bend, as this many flat pieces
+    INK = QColor("#2a1a0a")      # its shaded side
 
     def __init__(self, book):
         super().__init__(book)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.book = book
-        self.t = 0.0
-        self.old_dst = None
-        self.anim = QVariantAnimation(self)
-        self.anim.setStartValue(0.0)
-        self.anim.setEndValue(1.0)
-        self.anim.setDuration(850)
-        self.anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self.anim.valueChanged.connect(self._step)
-        self.anim.finished.connect(self._done)
+        self.sheets = []         # the pages in the air, from the left to the right
+        self.below = [None, None]                    # the Spreads lying open under them, on the left and on the right
+        self.live = None         # the Spread that's really there already (and can be typed on), if there is one
+        self.stale = False       # ...and it's been typed on since
+        self.after = None
+        self.scale = 0
+        self.frame = self.under = self.cover = None
+        self.blanks, self.old = {}, []               # (paper ready to be written on, and pictures to use again)
+        self.rough, self.rough_till = False, 0.0     # (a slow PC, or one that's busy: drawn less finely mid-turn)
+        self.was, self.touched = QRect(), QRect()
+        n = self.PIECES
+        self.curl = [((i + .5) / n) ** 1.6 for i in range(n)], [((i + 1) / n) ** 1.6 for i in range(n)]
         self.hide()
 
-    def start(self, src, dst, old_src, old_dst, new_dst, after, duration=850):
-        self.anim.setDuration(duration)
-        self.src_rect, self.dst_rect = QRectF(src.geometry()), QRectF(dst.geometry())
-        self.old_src, self.old_dst, self.new_dst = old_src, old_dst, new_dst
-        self.after = after
-        self.t = 0.0
-        self.setGeometry(self.book.rect())
+    # -- still pictures of the book
+    def fit(self):
+        """Measure up, in the screen's own pixels: the part of the window that pages turn over."""
+        b, D = self.book, self.book.devicePixelRatioF()
+        if D == self.scale:
+            return
+        L, R = b.left_rect, b.right_rect
+
+        def on_a_pixel(xs):                          # (on a screen at 125%, say, not every edge falls on one)
+            return next((x for x in xs if abs(x * D - round(x * D)) < 1e-4), xs[0])
+        x0, x1 = on_a_pixel(range(L.left(), L.left() + 9)), on_a_pixel(range(R.right() + 1, R.right() - 8, -1))
+        self.box, self.scale = QRect(x0, 0, x1 - x0, b.height()), D
+        self.W, self.H = round((x1 - x0) * D), math.ceil(b.height() * D - 1e-6)
+        self.mid = (b.spine_x - x0) * D              # the spine, the pages' width, and where they are from top to bottom
+        self.w = (R.right() + 1 - b.spine_x) * D
+        self.top, self.h = L.top() * D, L.height() * D
+        self.cy = self.top + self.h / 2
+        room = max(4.0, min(self.top, self.H - self.top - self.h) - 2 * D)
+        # how near to you a lifted page comes: never so near that it's out of the window's top
+        self.deep = max(2600 * D, .985 * self.w * (self.h / 2 + room) / room)
+        self.clear()
+        b.forget_pictures()
+
+    def desk(self):
+        """The book, upright, with its cover and page edges: somewhere to draw pages. (There's just the one, used over
+        and over: a page covers whatever was there before it.)"""
+        if self.cover is None or self.cover[0] is not self.book.chrome:
+            img = QImage(self.W, self.H, QImage.Format.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(self.scale)
+            img.fill(Qt.GlobalColor.transparent)
+            p = QPainter(img)
+            p.translate(-self.box.topLeft())
+            self.book.paint_cover(p, self.box)
+            p.end()
+            self.cover = self.book.chrome, img
+        return self.cover[1]
+
+    def blank_page(self, page, content):
+        """The paper a journal page is written on, with its lines and its corner, ready for the words."""
+        st = self.book.app.settings
+        key = (page.side, content.turn, page.paper().cacheKey(), st["rules"], st["margin"])
+        if key not in self.blanks:
+            if len(self.blanks) > 8:                 # (from before the theme changed, say)
+                self.blanks.clear()
+            at = QPointF(page.pos() - self.box.topLeft()) * self.scale
+            img = QImage(math.ceil(page.w * self.scale) + 1, math.ceil(page.h * self.scale) + 1,
+                         QImage.Format.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(self.scale)
+            img.fill(Qt.GlobalColor.transparent)
+            part = QPointF(at.x() - math.floor(at.x()), at.y() - math.floor(at.y())) / self.scale
+            p = QPainter(img)                        # (where the page starts part way into a pixel, so does this)
+            p.translate(part)
+            p.setClipRect(QRectF(0, 0, page.w, page.h))
+            content.blank(p)
+            p.end()
+            self.blanks[key] = img, -part
+        return self.blanks[key]
+
+    def lay_down(self, img, side, onto):
+        """Lay one side (0 the left, 1 the right) of an upright picture of the book down onto one lying on its side."""
+        cut = round(self.mid)
+        part = QRect(cut, 0, self.W - cut, self.H) if side else QRect(0, 0, cut, self.H)
+        img.setDevicePixelRatio(1)
+        q = QPainter(onto)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        q.setTransform(QTransform(0, -1, 1, 0, 0, self.W))
+        q.drawImage(part.topLeft(), img, part)
+        q.end()
+        img.setDevicePixelRatio(self.scale)
+
+    def lying(self):
+        """A blank picture to lie on its side: one that's finished with, if there is one (it's quicker than a new one)."""
+        return self.old.pop() if self.old else QImage(self.H, self.W, QImage.Format.Format_ARGB32_Premultiplied)
+
+    def recycle(self, spread):
+        """This one's not wanted any more: its picture can be drawn over."""
+        used = [x for s in self.sheets for x in (s.left, s.right)] + self.below + [self.live, self.book.out]
+        if len(self.old) < 4 and not any(x is spread for x in used):
+            spread.brush = None
+            self.old.append(spread.picture)
+            spread.picture = None
+
+    def capture(self):
+        """The spread that's out now, just as it looks."""
+        self.fit()
+        self.book.making = None                      # (one being drawn on the desk has to start again)
+        img, down = self.desk(), self.lying()
+        p = QPainter(img)
+        p.translate(-self.box.topLeft())
+        for page in (self.book.left, self.book.right):
+            page.render(p, page.pos())
+        p.end()
+        for side in (0, 1):
+            self.lay_down(img, side, down)
+        return Spread(down, self.book.painted)
+
+    def clear(self):
+        """Put everything away till it's needed again: there's nothing left with your writing on it."""
+        self.frame = self.under = self.cover = None
+        self.blanks, self.old, self.below = {}, [], [None, None]
+
+    # -- sending pages over
+    def begin(self, spread):
+        """Lay a still picture of the book over the pages, ready for sheets to go over it."""
+        if self.frame is None:
+            self.frame, self.under = self.lying(), self.lying()
+        self.was = QRect()
+        self.lay_open(0, spread)
+        self.lay_open(1, spread)
+        self.draw()
+        self.setGeometry(self.box)
         self.raise_()
         self.show()
-        self.anim.start()
 
-    def _step(self, v):
-        self.t = float(v)
-        self.update()
+    def lay_open(self, side, spread):
+        """Have this spread's page lie open under the ones in the air: on the left (0) or the right (1)."""
+        self.below[side] = spread
+        spine = self.W - round(self.mid)
+        rows = QRect(0, 0, self.H, spine) if side else QRect(0, spine, self.H, self.W - spine)
+        q = QPainter(self.under)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        q.drawImage(rows.topLeft(), spread.picture, rows)
+        q.end()
+        self.touched = self.touched.united(rows)
 
-    def _done(self):
+    def send(self, frm, to, to_left, ms, spreads=(0, 0)):
+        """Send a sheet over, from one Spread to another."""
+        s = Sheet(frm if to_left else to, to if to_left else frm, to_left, ms, spreads)
+        self.sheets.insert(len(self.sheets) if to_left else 0, s)
+        self.lay_open(1 if to_left else 0, to)
+        Beat.get().add(self)
+
+    def turn_back(self, to_left, ms):
+        """If a sheet's still in the air on its way the other way, send it back to where it came from."""
+        for s in self.sheets if to_left else self.sheets[::-1]:
+            if s.to_left != to_left:
+                s.go(to_left, ms)
+                return s
+        return None
+
+    def meanwhile(self, soon, by):
+        """There's a little time to spare (till soon; or by, if a page is overdue): draw the ones that'll be needed
+        next, a bit at a time. True if there isn't enough of it to go round."""
+        while self.book.more_to_draw():
+            t = time.perf_counter()
+            late = t - self.book.sent_at - self.book.turn_gap if self.book.wheel_pending else -1
+            if t + self.bit * 1.2 > (by if late > 0 else soon):
+                return late > self.book.turn_gap / 2
+            self.book.get_ready()
+            self.bit += (time.perf_counter() - t - self.bit) * .3
+        return False
+
+    bit = .0015                  # how long a bit of a page takes to draw, as a rule (seconds)
+
+    def step(self, dt):
+        try:
+            return self.turn_on(dt)
+        except Exception:                            # whatever went wrong, the book's never left with a page in the air
+            sys.excepthook(*sys.exc_info())
+            self.sheets.clear()
+            self.book.wheel_pending = 0
+            self.land()
+            return False
+
+    def turn_on(self, dt):
+        """Every page in the air a little further over, and the next frame drawn."""
+        self.book.next_sheet()
+        if self.stale:                               # typed on while it turns: show that
+            self.stale, new = False, self.capture()
+            for s in self.sheets:
+                s.left, s.right = (new if x is self.live else x for x in (s.left, s.right))
+            for side in (0, 1):
+                if self.below[side] is self.live:
+                    self.lay_open(side, new)
+            self.live = new
+        air = self.sheets
+        for s in air:
+            s.step(dt)
+        for a, b in zip(air, air[1:]):               # they never pass through each other
+            if b.a > a.a:
+                if b.to_left:
+                    b.a = a.a
+                else:
+                    a.a = b.a
+        while air and air[0].to_left and air[0].down:
+            self.lay_open(0, air.pop(0).left)
+        while air and not air[-1].to_left and air[-1].down:
+            self.lay_open(1, air.pop().right)
+        self.draw()
+        if air or self.book.wheel_pending:
+            return True
+        self.land()
+        return bool(self.sheets)                     # (landing may have set another off)
+
+    def land(self):
+        """Every page is down: back to the real ones."""
+        self.sheets.clear()
+        after, self.after, self.live, self.stale = self.after, None, None, False
+        self.book.landed()
         self.hide()
-        self.old_src = self.old_dst = self.new_dst = None
-        self.book.flipping = False
-        if self.after:
-            self.after()
+        self.below = [None, None]
+        if after:
+            after()
 
-    STRIPS = 56
-    BEND = 0.75          # how much the page bends (radians at its outer edge)
-    DEPTH = 2600.0       # perspective: how close the lifted page comes to you
+    def finish(self):
+        """Never mind the rest (the book's being put away): every page is down now."""
+        if self.sheets:
+            self.book.wheel_pending = 0
+            Beat.get().drop(self)
+            self.land()
 
-    def page_shape(self, theta, w):
-        """Points along the turning page, from the spine (s=0) to its outer edge (s=w).
+    # -- drawing
+    def shape(self, a, lean):
+        """The page, a of the way over, seen from above: points along it from the spine to its outer edge, as (how
+        far along, how far right of the spine, how much nearer to you, how dark). It's a bent sheet, not a stiff
+        board: early on the outer edge leads (you lift it by the corner), later it trails behind and floats down."""
+        t, w, n, deep = math.pi * a, self.w, self.PIECES, self.deep
+        bend = self.BEND * math.sin(2 * t) + .3 * lean * math.sin(t)
+        x = z = 0.0
+        ds, cos, sin = w / n, math.cos, math.sin
+        out = [(0.0, 0.0, 1.0, 120 * (1 - abs(cos(t))) ** 1.4)]
+        for i, (at, end) in enumerate(zip(*self.curl), 1):
+            x += cos(t + bend * at) * ds
+            z += sin(t + bend * at) * ds
+            out.append((i * ds, x, deep / (deep - z), 120 * (1 - abs(cos(t + bend * end))) ** 1.4))
+        return out
 
-        The page is a bent sheet, not a stiff board: early in the turn the outer edge leads (you
-        lift it by the corner), later it trails behind and floats down.  Returns (s, x, z, angle),
-        with x measured away from the spine towards the side the page started on, z up off the book.
-        """
-        n = self.STRIPS
-        bend = self.BEND * math.sin(2 * theta) + 0.3 * math.sin(theta)
-        pts, x, z = [(0.0, 0.0, 0.0, theta)], 0.0, 0.0
-        ds = w / n
-        for i in range(n):
-            u = (i + .5) / n
-            a = theta + bend * u ** 1.6
-            x += math.cos(a) * ds
-            z += math.sin(a) * ds
-            pts.append(((i + 1) * ds, x, z, theta + bend * ((i + 1) / n) ** 1.6))
-        return pts
+    def draw(self):
+        """The next frame: put the still book back where pages were, then draw them where they are now."""
+        D, W, H, mid = self.scale, self.W, self.H, self.mid
+        shapes = [(s, self.shape(s.a, s.lean)) for s in self.sheets]
+        now = QRect()
+        if shapes:
+            lo, hi, near = 0.0, 0.0, 1.0
+            for s, pts in shapes:
+                xs = [q[1] for q in pts]
+                edge, soft = xs[-1], (80 * math.sin(math.pi * s.a) + 6) * D      # (with the shadow by its edge)
+                lo, hi = min(lo, min(xs), edge - soft if edge < 0 else 0), max(hi, max(xs), edge + soft if edge >= 0 else 0)
+                near = max(near, max(q[2] for q in pts))
+            up = near * self.h / 2 + 2 * D
+            now = QRect(QPoint(int(self.cy - up), int(W - mid - hi) - 2), QPoint(int(self.cy + up) + 1, int(W - mid - lo) + 2))
+            now = now.intersected(QRect(0, 0, H, W))
+        dirty = now.united(self.was).united(self.touched)
+        self.was, self.touched = now, QRect()
+        if dirty.isEmpty():
+            return
+        q = QPainter(self.frame)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        q.drawImage(dirty.topLeft(), self.under, dirty)
+        if shapes:
+            now_ = time.monotonic()
+            if Beat.get().hurried:
+                self.rough_till = now_ + 30
+            self.rough = now_ < self.rough_till
+            hidden, right, left = {}, 0.0, 0.0       # behind a page nearer the top, there's no need to draw one
+            for s, pts in shapes:
+                hidden[id(s)] = [0.0, right]
+                right = max(right, max(q_[1] for q_ in pts))
+            for s, pts in reversed(shapes):
+                hidden[id(s)][0] = left
+                left = max(left, -min(q_[1] for q_ in pts))
+            dim = 1 / (1 + .3 * (len(shapes) - 1))
+            for s, pts in [x for x in shapes if x[0].a > .5] + [x for x in reversed(shapes) if x[0].a <= .5]:
+                self.draw_shadow(q, s, pts, dim)
+                self.draw_sheet(q, s, pts, *hidden[id(s)])
+        q.end()
+        r = QRectF((W - dirty.bottom() - 1) / D, dirty.left() / D, dirty.height() / D, dirty.width() / D)
+        self.update(r.toAlignedRect())
+
+    def draw_shadow(self, q, s, pts, dim):
+        """The shadow a lifted page casts on the paper beside its outer edge."""
+        lift, edge = math.sin(math.pi * s.a), pts[-1][1]
+        far = edge + (80 * lift + 6) * self.scale * (1 if edge >= 0 else -1)
+        a, b = self.W - self.mid - edge, self.W - self.mid - far
+        g = QLinearGradient(0, a, 0, b)
+        g.setColorAt(0, qc("#000000", (80 * lift + 8) * dim))
+        g.setColorAt(1, qc("#000000", 0))
+        lim = sorted((a, max(self.W - self.mid - self.w, min(self.W - self.mid + self.w, b))))
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        q.fillRect(QRectF(self.top, lim[0], self.h, lim[1] - lim[0]), QBrush(g))
+
+    def draw_sheet(self, q, s, pts, hide_left, hide_right):
+        W, mid, cy, half = self.W, self.mid, self.cy, self.h / 2
+        spine = W - mid
+        slow = abs(s.a - s.before) * self.w < 2.5 * self.scale               # (just setting off, or settling)
+        q.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, slow or not self.rough)
+        fine = .8 * self.scale * (1.5 if len(self.sheets) > 2 else 1)        # (how far out a strip's edge can be)
+        sides, last = [], 0                          # each side of the paper that's showing: the points along it
+        fill = q.fillRect
+        q.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        for p0, p1 in zip(pts, pts[1:]):
+            s0, x0, f0, dark0 = p0
+            s1, x1, f1, dark1 = p1
+            dx = x1 - x0
+            if -.02 < dx < .02:
+                continue
+            way = 1 if dx > 0 else -1                # facing you: the side that shows on the right, or on the left
+            lo, hi = (x0, x1) if way > 0 else (x1, x0)
+            if lo >= -1:                             # (behind a page nearer the top, there's nothing to draw)
+                lo = max(lo, hide_right - 1.5)
+            elif hi <= 1:
+                hi = min(hi, 1.5 - hide_left)
+            if hi <= lo:
+                last = 0
+                continue
+            cut = lo if way > 0 else hi              # where it comes into view, on its way out from the spine
+            if way != last or not sides:
+                k = (cut - x0) / dx
+                sides.append([(s0, cut, f0 + (f1 - f0) * k, dark0 + (dark1 - dark0) * k)])
+                last = way
+            sides[-1].append(p1)
+            a, z = round(mid + lo), round(mid + hi)
+            if z <= a:
+                continue
+            brush = (s.right if way > 0 else s.left).brush
+            put = brush.setTransform
+            ds, df = (s1 - s0) / dx, (f1 - f0) / dx
+            off, by = spine - way * (s0 + ds * (spine - x0)), way * ds       # its strip of the picture, as rows
+            by = by or 1e-6
+            sy, dy = 1 / by, -off / by
+            slope = abs(df) * half
+            n = max(1, min(64, int(fine / slope))) if slope > .01 else 64
+            for x in range(a, z, n):                 # strips just wide enough that you can't see them
+                k = min(n, z - x)
+                f = f0 + df * (x + k / 2 - mid - x0)
+                put(QTransform(f, 0, 0, sy, cy * (1 - f), dy))
+                c = round(cy - f * half)
+                fill(c, W - x - k, round(cy + f * half) - c, k, brush)
+        # light and shade: brightest lying flat, darker as the paper turns edge-on to you
+        q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        line = QPen(qc(self.book.app.T.page_line, 200), self.scale)
+        for side in sides:
+            y0, y1 = spine - side[0][1], spine - side[-1][1]
+            g = QLinearGradient(0, y0, 0, y1)
+            for _, x, _, dark in side:
+                g.setColorAt(max(0.0, min(1.0, (spine - x - y0) / ((y1 - y0) or 1))), qc(self.INK, dark))
+            top = [QPointF(cy - f * half, spine - x) for _, x, f, _ in side]
+            foot = [QPointF(cy + f * half, spine - x) for _, x, f, _ in side]
+            q.setPen(Qt.PenStyle.NoPen)
+            q.setBrush(QBrush(g))
+            q.drawPolygon(QPolygonF(top + foot[::-1]))
+            q.setPen(line)                           # a fine line along its edges
+            q.setBrush(Qt.BrushStyle.NoBrush)
+            q.drawPolyline(QPolygonF(top))
+            q.drawPolyline(QPolygonF(foot))
+        _, x, f, _ = pts[-1]
+        if x >= hide_right or -x >= hide_left:
+            q.drawLine(QPointF(cy - f * half, spine - x), QPointF(cy + f * half, spine - x))
 
     def paintEvent(self, e):
-        if self.old_dst is None:
+        if self.frame is None:
             return
+        D, W, r = self.scale, self.W, e.rect()
+        part = QRect(QPoint(math.floor(r.top() * D), W - math.ceil((r.right() + 1) * D)),
+                     QPoint(math.ceil((r.bottom() + 1) * D) - 1, W - math.floor(r.left() * D) - 1)).intersected(self.frame.rect())
         p = QPainter(self)
-        p.setRenderHints(AA)
-        theta = math.pi * self.t
-        spine = self.book.spine_x
-        src_r, dst_r = self.src_rect, self.dst_rect
-        d = 1 if src_r.center().x() > spine else -1            # which way "away from the spine" is
-        w, h = src_r.width(), src_r.height()
-        top, cy = src_r.top(), src_r.center().y()
-        p.drawPixmap(dst_r.topLeft(), self.old_dst)             # the landing side, until it's covered
-        pts = self.page_shape(theta, w)
-        lift = math.sin(theta)
-
-        # the shadow the lifted page casts on the paper beside its outer edge
-        ex = pts[-1][1]
-        flat_x = spine + d * ex
-        out = d if ex >= 0 else -d
-        sw = 80 * lift + 6
-        g = QLinearGradient(flat_x, 0, flat_x + out * sw, 0)
-        g.setColorAt(0, qc("#000000", 80 * lift + 8))
-        g.setColorAt(1, qc("#000000", 0))
-        p.save()
-        p.setClipRect(src_r if ex >= 0 else dst_r)
-        p.fillRect(QRectF(min(flat_x, flat_x + out * sw), top, sw, h), g)
-        p.restore()
-
-        # the page itself, drawn as thin strips that follow the bend, in perspective
-        def screen(x, z):
-            f = self.DEPTH / (self.DEPTH - z)
-            return spine + d * x * f, h / 2 * f
-
-        def pix(pm, right_side, s_):
-            ratio = pm.width() / w
-            return (s_ if right_side else w - s_) * ratio
-
-        src_right = src_r.center().x() > spine
-        dst_right = not src_right
-        strips = []
-        for i in range(self.STRIPS):
-            s0, x0, z0, a0 = pts[i]
-            s1, x1, z1, a1 = pts[i + 1]
-            X0, hh0 = screen(x0, z0)
-            X1, hh1 = screen(x1, z1)
-            if abs(X1 - X0) < .05:
-                continue
-            front = (x1 - x0) > 0                               # facing up: the page's front side
-            pm, side = (self.old_src, src_right) if front else (self.new_dst, dst_right)
-            strips.append((pm, side, s0, s1, X0, X1, hh0, hh1, a0, a1, i == self.STRIPS - 1))
-
-        def quad(pm, side, s0, s1, X0, X1, hh0, hh1):
-            a, b = pix(pm, side, s0), pix(pm, side, s1)
-            ph = pm.height()
-            src_q = QPolygonF([QPointF(a, 0), QPointF(b, 0), QPointF(b, ph), QPointF(a, ph)])
-            dst_q = QPolygonF([QPointF(X0, cy - hh0), QPointF(X1, cy - hh1),
-                               QPointF(X1, cy + hh1), QPointF(X0, cy + hh0)])
-            tr = QTransform()
-            ok = QTransform.quadToQuad(src_q, dst_q, tr)
-            return ok, tr, a, b, ph
-
-        for pm, side, s0, s1, X0, X1, hh0, hh1, a0, a1, last in strips:      # the paper
-            if not last:                                        # overlap strips a touch: no seams
-                k = .18
-                s1, X1, hh1 = s1 + (s1 - s0) * k, X1 + (X1 - X0) * k, hh1 + (hh1 - hh0) * k
-            ok, tr, a, b, ph = quad(pm, side, s0, s1, X0, X1, hh0, hh1)
-            if not ok:
-                continue
-            p.save()
-            p.setTransform(tr, True)
-            lo, hi = min(a, b), max(a, b)
-            p.drawPixmap(QRectF(lo, 0, hi - lo, ph), pm, QRectF(lo, 0, hi - lo, ph))
-            p.restore()
-
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)   # shading tiles exactly
-        for pm, side, s0, s1, X0, X1, hh0, hh1, a0, a1, last in strips:      # light and shade
-            ok, tr, a, b, ph = quad(pm, side, s0, s1, X0, X1, hh0, hh1)
-            if not ok:
-                continue
-            # brightest lying flat, darker as the paper turns edge-on to you
-            dark0 = 120 * (1 - abs(math.cos(a0))) ** 1.4
-            dark1 = 120 * (1 - abs(math.cos(a1))) ** 1.4
-            p.save()
-            p.setTransform(tr, True)
-            sg = QLinearGradient(a, 0, b, 0)
-            sg.setColorAt(0, qc("#2a1a0a", dark0))
-            sg.setColorAt(1, qc("#2a1a0a", dark1))
-            p.fillRect(QRectF(min(a, b), 0, abs(b - a), ph), sg)
-            p.restore()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        X, hh = screen(pts[-1][1], pts[-1][2])                  # a fine line along the free edge
-        p.setPen(QPen(qc(self.book.app.T.page_line, 200), 1))
-        p.drawLine(QPointF(X, cy - hh), QPointF(X, cy + hh))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.setTransform(QTransform(0, 1 / D, -1 / D, 0, W / D, 0))                # stand it up
+        p.drawImage(part.topLeft(), self.frame, part)
         p.end()
 
     def mousePressEvent(self, e):
-        e.accept()                                                # no clicking mid-turn
+        self.book.clicked_mid_turn(e.position() + QPointF(self.pos()))
 
 
 # ---------------------------------------------------------------- the book window
@@ -5390,7 +6085,13 @@ class BookWindow(QWidget):
         self.setMouseTracking(True)
         self.app = app
         self.mode = "journal"
-        self.flipping = False
+        Beat.get().window = self    # (whatever moves keeps time with the screen the book's on)
+        self.flipping = False       # pages are turning...
+        self.riffling = False       # ...through the journal, one after another
+        self.then = None            # what to do once they're down (a tab clicked meanwhile)
+        self.pictures, self.making, self.wanted = {}, None, []     # journal pages drawn ahead: see picture()
+        self.out = None                                            # the one that's out, while pages turn
+        self._long = None
         self.todo_drafts = {}       # To-Do: what's typed on Today's and Soon's "add a task" lines
         self.todo_focus = "today"   # ...and which one to go back to
         self.shop_archive = False   # To-Do: both pages showing the archived shopping lists
@@ -5439,11 +6140,20 @@ class BookWindow(QWidget):
         self.build_chrome()
         self.left = PageView(self, "left", self.left_rect)
         self.right = PageView(self, "right", self.right_rect)
+        self.stand_in = StandIn(self)
+        self.stand_in.hide()
         self.overlay = FlipOverlay(self)
         self.shop_note = ShoppingNote(self)
-        self.wheel_sum, self.wheel_at, self.wheel_pending = 0, 0.0, 0   # the scroll wheel, turning pages
-        self.wheel_log = []                             # (when the last few notches came, for its speed)
-        self.wheel_stopped = None                       # (a flick stopped at today: its direction, and until when)
+        self.wheel_pending = 0                          # how many spreads there are still to turn (back: below 0)
+        self.turn_ms, self.turn_gap, self.sent_at = self.TURN, 0.0, 0.0
+        self.wheel_sum, self.wheel_part, self.wheel_at = 0, 0.0, 0.0    # the scroll wheel: part of a notch, part of
+        self.wheel_log = []                             # a spread, and when the last few notches came, for its speed
+        self.halting = False                            # a flick's coming to a stop at today
+        self.wheel_stopped = None                       # (...and it has: its direction, and until when)
+        self.fetch, self.tidy = QTimer(self), QTimer(self)      # drawing pages ahead, and forgetting them after a while
+        for t, fn in ((self.fetch, self._fetch), (self.tidy, self.forget_pictures)):
+            t.setSingleShot(True)
+            t.timeout.connect(fn)
         for key, step in (("PgUp", -1), ("PgDown", 1)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda step=step: self.flip(step) if self.mode == "journal" else None)
@@ -5461,10 +6171,10 @@ class BookWindow(QWidget):
         """Number of the lowest page on the first spread: 0 is the title page, 1 when it's hidden."""
         return 0 if self.app.settings.get("title_page", True) else 1
 
-    def page_on(self, side):
+    def page_on(self, side, spread=None):
         """Page number shown on a side. A flipped book is mirrored: the lower page is on the right."""
         lower = (side == "left") != self.newest_first()
-        return self.spread + (0 if lower else 1)
+        return (self.spread if spread is None else spread) + (0 if lower else 1)
 
     def side_turning(self, direction):
         """The page that turns over when going forward (+1) or back (-1)."""
@@ -5513,6 +6223,8 @@ class BookWindow(QWidget):
 
     def long_days(self):
         """[(day index, extra pages)] for the days that run over more than one page, in book order."""
+        if self._long is not None:                      # (worked out once, while pages are flying by)
+            return self._long
         out = []
         for key in self.app.store.journal:
             try:
@@ -5634,6 +6346,7 @@ class BookWindow(QWidget):
             self.spread = target
         self.flip(1 if target > self.spread else -1, change)
         land()                                          # already laid out under the turning page: keep typing
+        self.overlay.stale = self.flipping              # (with the cursor there)
 
     def spread_of_page(self, p):
         base = self.base()
@@ -5981,11 +6694,18 @@ class BookWindow(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
+        self.paint_cover(p, e.rect())
+        p.end()
+
+    def paint_cover(self, p, area):
+        """The book round the pages: what falls in this area of the window."""
         p.setRenderHints(AA)
         p.drawPixmap(0, 0, self.shadow)
         T, f = self.app.T, self.app.fonts
         right = self.ox + self.W
         for key, label, col, rect, ext in self.tab_specs():          # tabs tuck under the cover
+            if not area.intersects(rect.toAlignedRect().adjusted(-2, -2, 2, 2)):
+                continue
             if key != self.mode:
                 col = mix(col, T.edge, .3)
             g = QLinearGradient(rect.left(), 0, rect.right(), 0)
@@ -6027,6 +6747,8 @@ class BookWindow(QWidget):
             p.restore()
         p.drawPixmap(0, 0, self.chrome)
         for key, c, _ in self.controls():                             # brass buttons
+            if not area.intersects(QRectF(c.x() - 10, c.y() - 10, 20, 20).toAlignedRect()):
+                continue
             hot = self.hover == ("ctl", key)
             rg = QRadialGradient(c + QPointF(-2, -2), 9)
             rg.setColorAt(0, shade(T.brass, 1.45 if hot else 1.3))
@@ -6042,7 +6764,6 @@ class BookWindow(QWidget):
                 p.drawLine(c + QPointF(-2.6, 2.6), c + QPointF(2.6, -2.6))
             else:
                 p.drawLine(c + QPointF(-3, 0), c + QPointF(3, 0))
-        p.end()
 
     # -- mouse on the cover
     def hit(self, pos):
@@ -6057,10 +6778,17 @@ class BookWindow(QWidget):
             return ("ribbon", None), self.go_today
         return None, None
 
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.overlay.finish()
+        self.forget_pictures()                       # (none of the journal left lying about while it's put away)
+
     def mousePressEvent(self, e):
-        if self.flipping:
-            return
         key, fn = self.hit(e.position())
+        if self.flipping:                            # a tab, or the bookmark: there next, once the page is down
+            if e.button() == Qt.MouseButton.LeftButton and key and key[0] in ("tab", "ribbon"):
+                self.then, self.wheel_pending = fn, 0
+            return
         if e.button() == Qt.MouseButton.RightButton:
             m = paper_menu(self.app, self)
             m.addAction("Go to today", self.go_today)
@@ -6122,16 +6850,7 @@ class BookWindow(QWidget):
         if mode != "settings" and self.app.waiting_for_password():
             return WaitingContent(page)
         if mode == "journal":
-            no = self.page_on(page.side)
-            if no <= 0:
-                return FlyleafContent(page)
-            turn = None
-            if page.side == self.side_turning(1):
-                turn = 1
-            elif page.side == self.side_turning(-1) and self.spread > self.base():
-                turn = -1
-            d, part = self.leaf(no)
-            return JournalContent(page, d, no, turn, part)
+            return self.journal_content(page, self.spread)
         left = page.side == "left"
         if mode == "todo":
             if self.shop_archive:
@@ -6143,51 +6862,327 @@ class BookWindow(QWidget):
             return PasswordListContent(page) if left else PasswordDetailContent(page)
         return SettingsContent(page) if left else AboutContent(page)
 
+    def journal_content(self, page, spread):
+        no = self.page_on(page.side, spread)
+        if no <= 0:
+            return FlyleafContent(page)
+        turn = None
+        if page.side == self.side_turning(1):
+            turn = 1
+        elif page.side == self.side_turning(-1) and spread > self.base():
+            turn = -1
+        d, part = self.leaf(no)
+        return JournalContent(page, d, no, turn, part)
+
     def render_spread(self, keep_scroll=False):
         """Draw both pages afresh. keep_scroll: the same pages, changed (a task ticked, say): stay scrolled where
         they were, rather than jumping back to the top."""
         for page in (self.left, self.right):
             old = page.content
+            going = old.glide_to if old is not None else None
             page.set_content(self.content_for(page))
-            if keep_scroll and old is not None and type(old) is type(page.content) and old.scroll:
+            if keep_scroll and old is not None and type(old) is type(page.content) and (old.scroll or going):
                 page.content.set_scroll(old.scroll)
+                if going is not None:                    # (still gliding there: carry on)
+                    page.content.glide_to = going
+                    Beat.get().add(page.content)
         if hasattr(self, "shop_note"):
             self.shop_note.refresh()
 
-    def flip(self, direction, change=None, after=None, duration=850):
-        if self.flipping:
+    # -- journal pages drawn ahead, so there's no wait when you turn to them
+    def picture(self, spread, now=True):
+        """A still picture of the journal open at this spread. If it isn't made yet it is now; or, with now=False,
+        a bit more of it is, so nothing's held up, and it's None until it's done."""
+        self.overlay.fit()                              # (moved to another screen? then none of the old ones will do)
+        what = self.shows(spread)
+        got = self.pictures.get(spread)
+        if got is not None and got.made_of == what:
+            return got
+        if self.making is None or self.making[:2] != (spread, what):
+            self.making = (spread, what, self.make_picture(spread, what))
+        for got in self.making[2]:
+            if got is not None:
+                self.making = None
+                return got
+            if not now:
+                return None
+
+    def make_picture(self, spread, what):
+        ov = self.overlay
+        ov.fit()
+        img, down = ov.desk(), ov.lying()
+        for side, page in enumerate((self.left, self.right)):
+            c = self.journal_content(page, spread) if not self.app.waiting_for_password() else WaitingContent(page)
+            real = isinstance(c, JournalContent)
+            if real:
+                paper = ov.blank_page(page, self.journal_content(page, spread))
+                c.lay_out()
+            try:
+                yield None
+                p = QPainter(img)
+                p.translate(page.pos() - ov.box.topLeft())
+                if real:
+                    self.stand_in.setGeometry(page.geometry())
+                    self.stand_in.draw = lambda q: c.paint_still(q, paper)
+                    self.stand_in.render(p, QPoint(0, 0))
+                    self.stand_in.draw = None
+                else:                                # (the title page has a box to write in: it takes a whole page)
+                    ghost = PageView(self, page.side, page.geometry())
+                    ghost.set_content(type(c)(ghost))
+                    ghost.render(p, QPoint(0, 0))
+                    ghost.content.teardown()
+                    ghost.deleteLater()
+                p.end()
+            finally:
+                if real:
+                    self.release_doc(c.date, c.doc)
+            yield None
+            ov.lay_down(img, side, down)
+            yield None
+        self.pictures[spread] = pic = Spread(down, what)
+        room = max(3, int(5e7 / (ov.W * ov.H * 4)))  # (about 50 MB of them at most: the ones nearest where you are)
+        for n in sorted(self.pictures, key=lambda n: abs(n - spread))[room:]:
+            ov.recycle(self.pictures.pop(n))
+        self.tidy.start(30000)
+        yield pic
+
+    def shows(self, spread):
+        """Everything a picture of this spread is made of: when any of it changes, it needs making again."""
+        st, days = self.app.settings, self.app.store.journal
+        pages = []
+        for side in ("left", "right"):
+            no = self.page_on(side, spread)
+            d, part = self.leaf(no) if no > 0 else (None, 0)
+            pages.append((no, d, part, days.get(d.isoformat(), "") if d else st.get("owner", "")))
+        return (self.app.T.key, st["rules"], st["margin"], self.newest_first(), self.base(), self.start,
+                dt.date.today(), self.app.waiting_for_password(), pages)
+
+    def forget_pictures(self):
+        self.pictures, self.making, self.wanted, self.shot = {}, None, [], None
+        if not self.flipping:
+            self.overlay.clear()
+
+    def expect(self, *turns):
+        """You may well turn this many spreads next (1 on, -1 back): draw them while there's time."""
+        if self.mode == "journal":
+            self.wanted = [n for n in (self.spread + 2 * k for k in turns) if n >= self.base()]
+            self.fetch.start(20)
+
+    def _fetch(self):
+        if self.flipping or not self.isVisible() or self.mode != "journal":
+            return
+        while self.wanted:
+            if self.picture(self.wanted[0], now=False) is None:
+                self.fetch.start(4)
+                return
+            self.wanted.pop(0)
+        if not Beat.busy() and any(isinstance(pg.content, JournalContent) and pg.content.corner and pg.content.corner.hot
+                                   for pg in (self.left, self.right)):
+            self.as_it_looks()                           # the mouse is on a corner: be ready for a click
+
+    painted = 0                     # goes up whenever a page is drawn
+    shot = None                     # how they looked last time we needed to know
+
+    def page_painted(self):
+        self.painted += 1
+        if self.shot is not None:
+            self.shot = None
+            self.fetch.start(30)                         # (the cursor blinked, say, with the mouse still on the corner)
+
+    def as_it_looks(self):
+        """A picture of the pages that are out now, just as they look."""
+        self.overlay.fit()
+        if self.shot is None or self.shot.made_of != self.painted:
+            clean = self.pictures.get(self.spread) if self.mode == "journal" else None
+            if clean is not None and self.untouched() and clean.made_of == self.shows(self.spread):
+                return clean                             # (they look just as they were drawn)
+            self.shot = self.overlay.capture()
+        return self.shot
+
+    def untouched(self):
+        """Nothing pointed at, selected or being written on the pages?"""
+        fw = QApplication.focusWidget()
+        for page in (self.left, self.right):
+            c = page.content
+            if not isinstance(c, JournalContent) or c.hover or (fw is not None and page.isAncestorOf(fw)) \
+                    or c.edit.textCursor().hasSelection() or (c.corner and c.corner.size != DogEar.SMALL):
+                return False
+        return True
+
+    # -- turning pages
+    TURN = 700                      # a page turned by its corner, or to another section (ms)
+    WHEEL = 430                     # ...and by the wheel
+
+    def flip(self, direction, change=None, after=None, duration=TURN):
+        """Turn a page: on (1) or back (-1). In the journal that's to the next spread; otherwise change() says what
+        it turns to (and after() is called once it's down)."""
+        if change is None and self.mode == "journal":
+            if abs(self.wheel_pending) < 2:         # (clicked again while it turns: another follows it)
+                self.turn_by(direction, self.TURN, .16)
+            return
+        if self.flipping or change is None:
             return
         if self.mode == "passwords" and not self.app.login_leave_ok():
             return                                      # (changes to a login: saved, dropped, or staying put)
-        if change is None:
-            if direction < 0 and self.spread <= self.base():
-                return                                  # already at the front of the book
-
-            def change():
-                self.spread += 2 * direction
         self.flipping = True
-        src = self.left if self.side_turning(direction) == "left" else self.right
-        dst = self.right if src is self.left else self.left
-        old_src, old_dst = src.grab(), dst.grab()
+        ov = self.overlay
+        to_left = self.side_turning(direction) == "right"
+        was, self.shot = self.as_it_looks(), None
         change()
         self.update()
-        self.render_spread()
-        new_dst = dst.grab()
+        self.render_spread()                            # (the real pages, under the one that's turning)
+        now = ov.capture()
         self.app.sounds.play("page")
-        self.overlay.start(src, dst, old_src, old_dst, new_dst, after, duration)
+        ov.begin(was)
+        ov.live, ov.after = now, after
+        ov.send(was, now, to_left, duration)
+
+    def turn_by(self, n, ms, gap):
+        """Turn n spreads on in the journal (or back, below 0). The first page sets off at once, whatever else is in
+        the air, and the rest follow it, gap seconds apart at the least."""
+        if self.flipping and not self.riffling:
+            return                                      # (on its way to another section)
+        if self.wheel_pending * n < 0:                  # the other way, with some still to go: just stop there
+            self.wheel_pending, self.wheel_log = 0, []
+            return
+        d = 1 if n > 0 else -1
+        to_left = self.side_turning(d) == "right"
+        while n and self.riffling and not self.wheel_pending:
+            s = self.overlay.turn_back(to_left, ms * .8)    # ...or with one still in the air: that one turns back
+            if s is None:
+                break
+            n -= d
+            self.spread, self.out = (s.spreads[1], s.left) if to_left else (s.spreads[0], s.right)
+        if not n:
+            return
+        self.wheel_pending = max(-120, min(120, self.wheel_pending + n))
+        self.turn_ms, self.turn_gap = ms, gap
+        if self.flipping:
+            return                                      # (it goes on the next beat: see next_sheet)
+        to = self.next_stop()
+        if to is None:
+            return
+        fw = QApplication.focusWidget()
+        self.left_off = fw if fw is not None and (self.left.isAncestorOf(fw) or self.right.isAncestorOf(fw)) else None
+        if self.left_off is not None:
+            self.setFocus()                             # (no typing on a page that's turned)
+        self.flipping = self.riffling = True
+        self._long, self.came_from = self.long_days(), self.spread
+        self.pictures = {n: p for n, p in self.pictures.items() if p.made_of == self.shows(n)}     # (none out of date)
+        self.out = self.as_it_looks()
+        self.shot = None
+        self.overlay.begin(self.out)
+        self.send_sheet(to, self.picture(to))
+
+    def next_stop(self):
+        """The spread the next sheet over takes you to. The next one; or with a long way to go, a few at once (fewer
+        and fewer as it slows down, so it comes to rest a page at a time). A flick forwards from the past stops
+        at today; scroll on and it carries on into the days ahead. None: there's nowhere further to go."""
+        n = self.wheel_pending
+        d, far, room = (1 if n > 0 else -1), abs(n), None
+        if d < 0:
+            room = (self.spread - self.base()) // 2     # to the front of the book
+        elif not self.newest_first() and self.turn_gap < .1:
+            today = self.today_spread()
+            if self.spread < today:                     # (past today it runs on, just as it does going back)
+                room = (today - self.spread) // 2
+                self.halting = self.halting or far > room
+        if room is not None:
+            far = min(far, room)
+        self.wheel_pending = d * far
+        if far <= 0:
+            return None
+        return self.spread + 2 * d * (1 if far < 3 else min(8, math.ceil(far / 4)))
+
+    def next_sheet(self):
+        """(On each beat, while pages turn.) Send the next one over, if there's further to go and it's time to."""
+        if self.riffling and self.wheel_pending and time.perf_counter() - self.sent_at >= self.turn_gap:
+            to = self.up_next()
+            if to is not None:
+                pic = self.pictures.get(to)
+                if pic is None and (not self.overlay.sheets or time.perf_counter() - self.sent_at > .25):
+                    pic = self.picture(to)              # (no time to spare to get it ready: have it now)
+                if pic is not None:
+                    self.send_sheet(to, pic)
+
+    def up_next(self):
+        """The spread the next sheet over is for: settled on once, so there's time to draw it."""
+        if self.next_up is None or (self.next_up - self.spread) * self.wheel_pending <= 0:
+            self.next_up = self.next_stop()
+        return self.next_up
+
+    def more_to_draw(self):
+        """While pages turn: is there one that'll be wanted next, and isn't drawn yet?"""
+        if not self.riffling:
+            return False
+        if self.wheel_pending:
+            self.next_one = self.up_next()
+        else:                                           # nothing asked for yet: one more the same way, in case
+            self.next_one = self.spread + (2 if self.spread > self.came_from else -2)
+        return self.next_one is not None and self.next_one >= self.base() and self.next_one not in self.pictures
+
+    def get_ready(self):
+        """...then draw a bit more of it."""
+        self.picture(self.next_one, now=False)
+
+    next_up = None
+    heard_at = 0.0
+
+    def send_sheet(self, to, pic):
+        d = 1 if to > self.spread else -1
+        to_left = self.side_turning(d) == "right"
+        flying = len(self.overlay.sheets)
+        self.overlay.send(self.out, pic, to_left, max(290, self.turn_ms * (1 - .14 * flying)),
+                          (self.spread, to) if to_left else (to, self.spread))
+        turned = (to - self.spread) // 2
+        self.wheel_pending -= max(turned, self.wheel_pending) if d < 0 else min(turned, self.wheel_pending)
+        self.out, self.spread, self.next_up = pic, to, None
+        self.sent_at = time.perf_counter()
+        if self.sent_at - self.heard_at > .13:          # (a flutter of pages is a flutter of swishes, not a buzz)
+            self.heard_at = self.sent_at
+            self.app.sounds.play("page")
+        if self.halting and not self.wheel_pending:     # a flick's got to today: a moment's pause there
+            self.halting, self.wheel_stopped = False, (d, time.monotonic() + .45)
+
+    def landed(self):
+        """Every page is down: put out the real ones, if they aren't already."""
+        self.flipping = False
+        if self.riffling:
+            self.riffling, self._long, self.next_up, self.halting = False, None, None, False
+            if self.spread != self.came_from:
+                self.render_spread()
+            elif self.left_off is not None:             # turned back to where you were writing: carry on
+                try:
+                    self.left_off.setFocus()
+                except RuntimeError:                    # (that page has been put out afresh since)
+                    pass
+            self.left_off = self.out = None
+            on = 1 if self.spread >= self.came_from else -1
+            self.expect(on, -on, 2 * on)
+        then, self.then = self.then, None
+        if then:
+            QTimer.singleShot(0, then)
+
+    def clicked_mid_turn(self, pos):
+        """A click on the pages while they turn. On a corner: another page is to follow."""
+        for page in (self.left, self.right):
+            g = page.geometry()
+            u = g.right() + 1 - pos.x() if page.side == "right" else pos.x() - g.left()
+            v = g.bottom() + 1 - pos.y()
+            if self.riffling and u >= 0 and v >= 0 and u + v < 54:
+                self.flip(1 if page.side == self.side_turning(1) else -1)
 
     def wheel_turn(self, e):
-        """The scroll wheel turns the journal's pages: down for the next, up for the ones before. It speeds up
-        with you: scroll slowly and each notch turns one spread; flick the wheel and each notch counts for
-        more, and the pages riffle through. Every notch counts, even while a page is turning. A touchpad
-        turns one each time it's scrolled as far as a notch."""
+        """The scroll wheel turns the journal's pages: down for the next, up for the ones before. Every notch sends
+        a page over, there and then; scroll faster and there are more of them in the air at once, and a real
+        flick of the wheel takes you further with each. Scrolling back turns back the ones still in the air. A
+        touchpad turns one each time it's scrolled as far as a notch."""
         now = time.monotonic()
         if self.mode != "journal":
-            self.wheel_sum = self.wheel_pending = 0
-            return
-        gap = now - self.wheel_at
-        if gap > .4:
             self.wheel_sum = 0
+            return
+        if now - self.wheel_at > .4:
+            self.wheel_sum, self.wheel_part, self.wheel_log = 0, 0.0, []
         self.wheel_at = now
         self.wheel_sum += e.angleDelta().y()
         notches = int(self.wheel_sum / 120)
@@ -6197,43 +7192,13 @@ class BookWindow(QWidget):
         d = -1 if notches > 0 else 1                               # (down: forwards)
         if self.wheel_stopped and d == self.wheel_stopped[0] and now < self.wheel_stopped[1]:
             return                                  # (a moment's pause at today, after a flick stops there)
-        if self.wheel_pending and (self.wheel_pending > 0) != (d > 0):
-            self.wheel_pending, self.wheel_log = 0, []
-            return                                  # the other way during a flick: just stop it
-        self.wheel_log = [(t, k) for t, k in self.wheel_log if now - t < .3] + [(now, abs(notches))]
-        rate = sum(k for _, k in self.wheel_log) / .3              # notches a second, just now
-        accel = 1 if rate < 13 else 2 if rate < 22 else 3 if rate < 32 else 4
-        self.wheel_pending = max(-300, min(300, self.wheel_pending + d * abs(notches) * accel))
-        if not self.flipping:
-            self.wheel_next()
-
-    def wheel_next(self):
-        """Turn towards where the wheel's taken you, then carry on if there's further to go: the further it
-        is, the more spreads at a time and the quicker each turn, so even a long flick lands in a second
-        or two. A flick forwards from the past stops at today; scroll on and it carries on into the days ahead."""
-        n = self.wheel_pending
-        if not n or self.mode != "journal":
-            self.wheel_pending = 0
-            return
-        d = 1 if n > 0 else -1
-        a = abs(n)
-        k = 1 if a < 3 else min(3, max(2, round(a / 4)))        # spreads at once (never so many it looks like a jump)
-        if d < 0:
-            k = min(k, (self.spread - self.base()) // 2)
-            if k <= 0:                              # already at the front of the book
-                self.wheel_pending = 0
-                return
-        elif not self.newest_first():
-            today = self.today_spread()
-            if self.spread < today:                 # (past today it runs on, just as it does going back)
-                k = min(k, (today - self.spread) // 2)
-                if self.spread + 2 * k >= today and a > k:
-                    n, self.wheel_stopped = d * k, (d, time.monotonic() + .45)   # (that's where a flick stops)
-        self.wheel_pending = n - d * k
-
-        def change():
-            self.spread += 2 * d * k
-        self.flip(d, change, after=self.wheel_next, duration=480 if a == 1 else max(125, 340 - 10 * a))
+        if self.wheel_log and self.wheel_log[-1][1] * notches < 0:
+            self.wheel_log, self.wheel_part = [], 0.0              # (the other way: it's a new scroll)
+        self.wheel_log = [(t, k) for t, k in self.wheel_log if now - t < .25] + [(now, notches)]
+        rate = abs(sum(k for _, k in self.wheel_log)) / .25        # notches a second, just now: past 18 or so, it's a flick
+        far = abs(notches) * max(1.0, min(3.5, 1 + (rate - 18) / 12)) + self.wheel_part
+        self.wheel_part = far - int(far)
+        self.turn_by(d * int(far), self.WHEEL, .06)
 
     def wheelEvent(self, e):
         self.wheel_turn(e)                          # (over the leather round the pages too)
@@ -6440,15 +7405,15 @@ class BookWindow(QWidget):
         self.todos_changed()
 
     def archive_shopping(self):
-        """The whole shopping list, as it is (ticked-off things and all), put away in the shopping archive,
-        dated and timed. The list starts again empty."""
-        store = self.app.store
-        items = [t for t in store.todos if not t["done"] and todo_section(t) == "shop"]
-        if not items:
+        """What's been ticked off the shopping list, put away in the shopping archive as a list of its own, dated
+        and timed. What hasn't been stays on the shopping list."""
+        self.shop_note.end_edit()                       # (one being changed goes in with its new words)
+        store, got = self.app.store, shopping_got(self.app)
+        if not got:
             return
         store.shop_lists.insert(0, {"id": new_id(), "archived": dt.datetime.now().isoformat(timespec="seconds"),
-                                    "items": [{"text": t["text"], "got": bool(t.get("got"))} for t in items]})
-        store.todos[:] = [t for t in store.todos if not any(t is i for i in items)]
+                                    "items": [{"text": t["text"], "got": True} for t in got]})
+        store.todos[:] = [t for t in store.todos if not any(t is g for g in got)]
         self.todos_changed()
 
     def show_shop_archive(self, on):
@@ -6892,64 +7857,6 @@ class StickyNote(NotePaper, QWidget):
         self.app.note_changed()
 
 
-class Glide(QObject):
-    """A value moving from one number to another over a set time, on an even, precise beat (Qt's own animation
-    timer comes unevenly on Windows, 13 ms then 24 ms, which shows as a stutter). Works like QVariantAnimation."""
-    valueChanged = Signal(float)
-    finished = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.timer = QTimer(self)
-        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(8)
-        self.timer.timeout.connect(self._tick)
-        self.clock = QElapsedTimer()
-        self.start_v, self.end_v, self.ms, self.curve = 0.0, 1.0, 300, QEasingCurve()
-
-    def setDuration(self, ms):
-        self.ms = max(1, int(ms))
-
-    def duration(self):
-        return self.ms
-
-    def setStartValue(self, v):
-        self.start_v = float(v)
-
-    def startValue(self):
-        return self.start_v
-
-    def setEndValue(self, v):
-        self.end_v = float(v)
-
-    def endValue(self):
-        return self.end_v
-
-    def setEasingCurve(self, curve):
-        self.curve = QEasingCurve(curve)
-
-    def state(self):
-        return QAbstractAnimation.State.Running if self.timer.isActive() else QAbstractAnimation.State.Stopped
-
-    def currentTime(self):
-        return min(self.ms, self.clock.elapsed()) if self.timer.isActive() else 0
-
-    def start(self):
-        self.clock.start()
-        self.timer.start()
-
-    def stop(self):
-        self.timer.stop()
-
-    def _tick(self):
-        k = min(1.0, self.clock.elapsed() / self.ms)
-        if k >= 1.0:
-            self.timer.stop()
-        self.valueChanged.emit(self.start_v + (self.end_v - self.start_v) * self.curve.valueForProgress(k))
-        if k >= 1.0:
-            self.finished.emit()
-
-
 class NoteStage(QGraphicsView):
     """The strip left of the book's left page, where the shopping slip's tucked in between the pages. It shows
     the slip at a slight tilt (a real widget you can type on, just turned a little), lying on the cover, with
@@ -6997,11 +7904,11 @@ class NoteStage(QGraphicsView):
 
 
 class ShoppingNote(NotePaper, QWidget):
-    """The shopping list: a slip of paper tucked in between the left-hand pages while the To-Do pages are open,
-    a corner of it poking out. Click the corner and it slides out, at a slight tilt; "tuck away" slides it back.
-    Tick something off and it's crossed out where it is; "archive ticked" puts those away in the archive
-    (stamped with when), "clear" takes them off. Drag an item up and down, or onto the To-Do page (and a task
-    from there onto the slip); right-click for the rest."""
+    """The shopping list: a slip of paper tucked in between the left-hand pages while the To-Do pages (or the past
+    shopping lists) are open, a corner of it poking out. Click the corner and it slides out, at a slight tilt;
+    "tuck away" slides it back. Tick something off and it's crossed out where it is; "archive ticked" puts those
+    away in the archive (stamped with when), "clear ticked" takes them off. Drag an item up and down, or onto the
+    To-Do page (and a task from there onto the slip); right-click for the rest."""
     M, PW = 16, 212                      # shadow room, the paper's width
     TUCK = 30                            # how much of it stays in between the pages when it's out
     IN = 8                               # where it goes in: this far inside the page block's outer edge
@@ -7144,7 +8051,7 @@ class ShoppingNote(NotePaper, QWidget):
 
     def wanted(self):
         b = self.book
-        return b.mode == "todo" and not b.shop_archive and not self.app.waiting_for_password()
+        return b.mode == "todo" and not self.app.waiting_for_password()
 
     def refresh(self):
         """After the book's pages are put out: tuck in (or go in all the way) with the To-Do pages, and list
@@ -7158,7 +8065,7 @@ class ShoppingNote(NotePaper, QWidget):
         draft = self.book.todo_drafts.get("shop", "")
         if self.entry.text() != draft:                     # (just added: the line's empty again)
             self.entry.setText(draft)
-        self.end_edit(False)
+        self.end_edit()                                    # (whatever else was clicked, the words typed are kept)
         L = self.app.line_h
         self.fm = QFontMetricsF(self.app.fonts.hand)
         self.b = L * .5
@@ -7172,7 +8079,7 @@ class ShoppingNote(NotePaper, QWidget):
                 k += len(lines)
         self.new_k = k
         self.got = bool(shopping_got(self.app))
-        content = (k + 1 + (1 if self.rows else 0) + (1 if self.got else 0) + (1 if self.app.store.shop_lists else 0)) * L
+        content = (k + 1 + (2 if self.got else 0) + (1 if self.app.store.shop_lists else 0)) * L
         bk = self.book
         foot = self.foot()
         ph = max(self.TOP + 4 * L + 18 + foot, min(self.TOP + content + 18 + foot, bk.H - 150))
@@ -7231,14 +8138,18 @@ class ShoppingNote(NotePaper, QWidget):
         return QRectF(self.tx - 2, y - self.app.line_h * .7, w, self.app.line_h * .9)
 
     def archive_rect(self):
-        return self.link_rect("archive this list", self.new_k + 1)
+        return self.link_rect("archive ticked", self.new_k + 1)
 
     def clear_rect(self):
-        return self.link_rect("clear ticked", self.new_k + (2 if self.rows else 1))
+        return self.link_rect("clear ticked", self.new_k + 2)
 
     def past_rect(self):
         """Under the other links: the way to the lists archived before."""
-        return self.link_rect("past lists ›", self.new_k + 1 + (1 if self.rows else 0) + (1 if self.got else 0))
+        return self.link_rect("past lists ›", self.new_k + (3 if self.got else 1))
+
+    def past_on(self):
+        """Is that link there? Not while those lists are open (its line's left blank, so nothing moves)."""
+        return bool(self.app.store.shop_lists) and not self.book.shop_archive
 
     def heading_y(self):
         return self.paper().top() + 38
@@ -7255,7 +8166,7 @@ class ShoppingNote(NotePaper, QWidget):
     def hit(self, pos):
         if self.tuck_rect().contains(pos):
             return ("tuck", None)
-        if self.app.store.shop_lists and self.past_rect().contains(pos):
+        if self.past_on() and self.past_rect().contains(pos):
             return ("past", None)
         if not self.view().contains(pos):
             return None
@@ -7269,7 +8180,7 @@ class ShoppingNote(NotePaper, QWidget):
                     return ("del", t)
                 if self.tx - 4 <= pos.x() < self.vis_right():
                     return ("text", t)
-        if self.rows and self.archive_rect().contains(pos):
+        if self.got and self.archive_rect().contains(pos):
             return ("archive", None)
         if self.got and self.clear_rect().contains(pos):
             return ("clear", None)
@@ -7356,9 +8267,9 @@ class ShoppingNote(NotePaper, QWidget):
         p.setPen(T.pencil)
         p.drawText(QPointF(self.M + 19, self.baseline(self.new_k)), "+")
         p.setFont(f.hand_small)
-        for kind, on, rect, label in (("archive", self.rows, self.archive_rect(), "archive this list"),
+        for kind, on, rect, label in (("archive", self.got, self.archive_rect(), "archive ticked"),
                                       ("clear", self.got, self.clear_rect(), "clear ticked"),
-                                      ("past", self.app.store.shop_lists, self.past_rect(), "past lists ›")):
+                                      ("past", self.past_on(), self.past_rect(), "past lists ›")):
             if on:
                 p.setPen(shade(T.red, .75) if self.hover and self.hover[0] == kind else qc(T.red, 200))
                 p.drawText(QPointF(rect.left() + 2, rect.top() + self.app.line_h * .7), label)
@@ -7575,11 +8486,7 @@ class ConfirmBox(NotePaper, QDialog):
             QGuiApplication.primaryScreen().availableGeometry()
         self.move(host.center() - self.rect().center())
         self.setWindowOpacity(0.0)
-        self.fade = QVariantAnimation(self)
-        self.fade.setDuration(140)
-        self.fade.setStartValue(0.0)
-        self.fade.setEndValue(1.0)
-        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.fade = Glide(self, 140)
         self.fade.valueChanged.connect(self.setWindowOpacity)
 
     @classmethod
@@ -8642,7 +9549,7 @@ class App:
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(600)
-        self.save_timer.timeout.connect(self.save_now)
+        self.save_timer.timeout.connect(lambda: self.save_timer.start(250) if Beat.busy() else self.save_now())
 
         self.book = BookWindow(self)
         self.tray = None
@@ -8955,7 +9862,7 @@ class App:
 
     # -- saving
     def schedule_save(self):
-        self.save_timer.start()
+        self.save_timer.start(600)
 
     def save_now(self):
         self.save_timer.stop()
@@ -8972,8 +9879,8 @@ class App:
     # -- keeping it in a folder you chose
     def poll_place(self):
         st = self.store
-        if not st.place or self.save_timer.isActive():   # mid-edit: the save will catch up
-            return
+        if not st.place or self.save_timer.isActive() or Beat.busy():   # mid-edit: the save will catch up
+            return                                                      # (mid-turn: next time will do)
         look = st.check()
         if look == "same":
             return

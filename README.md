@@ -3,7 +3,8 @@
 A desktop journal for Windows and Linux that looks like a leather-bound book lying open on your screen.
 The window *is* the book: there's no frame or box around it. You see only worn leather, hand-torn
 parchment pages poking out unevenly at the edges and a frayed ribbon bookmark, all drawn with smooth,
-anti-aliased edges and text. Pages turn with a smooth 60fps animation.
+anti-aliased edges and text. Pages turn smoothly, in step with your screen
+whatever its refresh rate (60 Hz, 144 Hz, 240 Hz…).
 
 ![The journal in the Classic theme](docs/screenshots/journal-classic.png)
 
@@ -52,7 +53,7 @@ python3 journal.pyw
 
 ## Installer (for sharing)
 
-Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.9.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
+Running `installer\build.ps1` (see **Building it** below) makes `installer\Output\my-journal-setup-1.3.10.exe`, a Windows setup wizard, styled like the Classic theme, that you can give to anyone. They don't need Python.
 
 - It installs for just their Windows account (no admin password needed), adds a Start menu shortcut and, if they tick the box, a desktop shortcut.
 - It's uninstalled like any other program, from **Settings → Apps**. Uninstalling removes the program and its Start with Windows entry, but **leaves their journal in place**.
@@ -79,7 +80,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.9_amd64.deb
+sudo apt install ./my-journal_1.3.10_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -111,7 +112,7 @@ It makes `installer/Output/my-journal_<version>_amd64.deb`.
   - **A page**: *page 12*, *p12* or just *12*, including a page a long day carries on to.
   - Nothing typed lists your latest pages. Use the arrow keys and Enter, or click.
 - **Page 1** is the day you started the journal. It sits opposite the title page, where you can write your name.
-- **Turn pages**: click the curled corner at the bottom of a page, press Page Up / Page Down, or use the scroll wheel (down for the next pages, up for the ones before), anywhere over the book. Scroll slowly and each notch turns one spread; flick the wheel and the pages riffle through, the faster you scroll the further they go. A flick forwards from earlier pages stops at today (scroll on to carry on past it), and scrolling the other way stops a flick.
+- **Turn pages**: click the curled corner at the bottom of a page, press Page Up / Page Down, or use the scroll wheel (down for the next pages, up for the ones before), anywhere over the book. Each notch turns one spread, straight away, even while the last page is still turning; flick the wheel and the pages riffle through, the faster you scroll the further they go. A flick forwards from earlier pages stops at today (scroll on to carry on past it). Scrolling the other way stops a flick, or turns back a page that's still in the air. Click the corner again while a page turns and another follows it.
 - **Today**: the bookmark hanging out the bottom (a ribbon, or a tea-bag tag in the Café theme) always takes you back to today's page, from anywhere in the book.
 - **Tabs**: the coloured tabs on the right side switch between **Journal**, **To-Do**, **Sticky Notes** and **Settings**.
 - **Move the book**: drag it by the leather cover. Right-click the cover for more options.
@@ -122,7 +123,7 @@ It makes `installer/Output/my-journal_<version>_amd64.deb`.
 The To-Do page has two lists: **Today** and **Soon**, each with its own "add a task…" line. Type on one and press Enter to add a task to that list. Click a box to tick a task off, with the scratch of a pencil: it stays where it is, crossed out, until you archive or clear it, and you can untick it if you clicked by mistake. The right-hand page, **Done**, is where they go when you archive them. Shift-click another box to tick (or untick) every box from the last one you clicked down to it, on any of the lists.
 
 - **Shopping list:** while the To-Do pages are open, a **Shopping** list is tucked in between the left-hand pages, with a corner of it poking out over the cover. Click that corner and it slides out from between the pages, at a slight tilt; **tuck away ›** at its bottom slides it back in. It remembers which way you left it. Type on its "add an item…" line and press Enter. Ticking something off crosses it out where it is, so you can see what's in the basket and what's left (the number by the heading is what's still to get). Tick it again if you put it back. **clear ticked** takes the ticked-off things off it for good (it asks first). Click an item to change it, drag it up and down, or drag it onto the To-Do page (and a task from there onto the list: drag it to the poking-out corner and the list comes out to take it). A long list scrolls with the mouse wheel. On the other tabs it goes all the way in between the pages.
-- **Past shopping lists:** **archive this list** puts the whole list away just as it is, ticked-off things and all, dated and timed, and the list starts again empty. **past lists ›** opens the **Shopping Lists** pages, a separate archive from the to-do one: each list sits there as the little note it was, with the day and time it was archived, newest first. **newest at the top** at the top of the right-hand page turns them the other way up (oldest first), and **find** searches them, along with your tasks: pick something and the book turns to the list it was on and picks it out. Right-click one to put it back on the shopping list, or to delete it.
+- **Past shopping lists:** once something's ticked off, **archive ticked** puts everything you've ticked off away together, dated and timed, and leaves the rest on the shopping list. **past lists ›** opens the **Shopping Lists** pages, a separate archive from the to-do one: each list sits there as a little note, with the day and time it was archived, newest first. Your shopping list stays tucked in at the side while you look. **newest at the top** at the top of the right-hand page turns them the other way up (oldest first), and **find** searches them, along with your tasks: pick something and the book turns to the list it was on and picks it out. Right-click one to put it back on the shopping list, or to delete it.
 
 - **Moving tasks:** drag a task by its words to the other list (or onto the shopping note), or up and down within its own. A red line shows where it'll go, and the list it'll land in lights up. Right-click → **Move to Today**, **Move to Soon** or **Move to Shopping** does the same. Tasks from before there were lists are on Today.
 
@@ -134,7 +135,7 @@ The To-Do page has two lists: **Today** and **Soon**, each with its own "add a t
 - **Find** (**Ctrl+F** on the To-Do pages, or **find** at the top of the To-Do page): the same kind of Find box as the journal's. Type words from a task, or when it was done (*yesterday*, *14 Dec*), and it lists every task that matches: still to do, on the shopping list, crossed off and archived, each saying which and when it was added and done, and anything on a past shopping list, with when that list was archived. Pick one and the book turns to it and highlights it for a moment.
 - **Archive:** crossed-off tasks stay on the To-Do page until you archive or clear them. Once something's crossed off, **archive crossed-off tasks** and **clear crossed-off tasks** appear under the lists. Archiving moves them to the **Done** page, on the right, with when you did them, grouped by day under headings like the To-Do page's (**Today**, **Yesterday**, **Tuesday 15 December**…), each with how many you did and the time beside each task. Right-click a crossed-off task → **Archive** puts just that one away. On the Done page, right-click → **Back to the To-Do page** brings one back (still crossed off), and ticking its box again puts it back on your list to do.
 - **Clearing:** **clear crossed-off tasks** (or right-click a crossed-off task → **Delete all crossed-off tasks**) deletes the crossed-off tasks on the To-Do page (not the archive), and **empty the archive**, under the Done list, deletes what's on the Done page. Both ask first.
-- **Scrolling:** a long list scrolls with the mouse wheel, and a scroll bar down the page's outer edge (a little stitched strip of the cover, in each theme's own colours) shows where you are. Drag it, or click it to jump.
+- **Scrolling:** a long list glides up and down with the mouse wheel, and a scroll bar down the page's outer edge (a little stitched strip of the cover, in each theme's own colours) shows where you are. Drag it, or click it to jump.
 
 ### Sticky notes
 
