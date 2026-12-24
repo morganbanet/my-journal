@@ -168,7 +168,7 @@ class MainActivity : PageActivity() {
             "FORGOTTEN" -> "$pc has forgotten this phone: pair it again from its Settings."
             "NO_PASSWORDS" -> "Set up Passwords in the journal on $pc first."
             "OPEN_ON_PC" -> "Open Passwords in the journal on $pc once, then try again."
-            "NEW_PASSWORD" -> "Your journal's password changed on $pc."
+            "NEW_PASSWORD" -> "Your journal has a new password or PIN on $pc."
             else -> "Something went wrong syncing with $pc."
         }
         val last = if (synced > 0) "in step with $pc ${whenText(synced)}" else null

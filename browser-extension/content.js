@@ -51,12 +51,15 @@
 
   let theme = null;             // the journal's theme, as My Journal last said
   let askEachFill = false;      // "ask for my journal's password before every fill"
+  let usesPin = false;          // the journal opens with a PIN, not a password
+  const secret = () => (usesPin ? "PIN" : "journal's password");
   const ask = (msg) => new Promise((resolve) => {
     try {
       chrome.runtime.sendMessage(msg, (r) => {
         r = chrome.runtime.lastError ? { error: "no-app" } : r || {};
         if (r.theme) theme = r.theme;
         if (typeof r.ask === "boolean") askEachFill = r.ask;
+        if (typeof r.pin === "boolean") usesPin = r.pin;
         resolve(r);
       });
     } catch (e) {
@@ -147,7 +150,7 @@
   }
 
   async function unlock() {
-    waitCard("Type your journal's password in My Journal…", "Unlocking");
+    waitCard(`Type your ${secret()} in My Journal…`, "Unlocking");
     const r = await ask({ type: "unlock" });
     if (r.logins && r.logins.length) offer(r.logins);
     else closeCard();
@@ -155,7 +158,7 @@
 
   async function fill(login) {
     const before = findFields() || {};
-    if (askEachFill && card) waitCard("Type your journal's password in My Journal to fill it in…", "Fill in your login?");
+    if (askEachFill && card) waitCard(`Type your ${secret()} in My Journal to fill it in…`, "Fill in your login?");
     const r = await ask({ type: "fill", id: login.id, firstStep: !!(before.user && !before.pass) });
     if (r.locked) return offerUnlock();
     if (r.error === "insecure") {
@@ -289,7 +292,7 @@
   }
 
   async function save() {
-    waitCard("Saving… (My Journal may ask for your journal's password)", "Saving");
+    waitCard(`Saving… (My Journal may ask for your ${secret()})`, "Saving");
     const r = await ask({ type: "save" });
     if (!r.saved) return closeCard();
     waitCard(r.updated ? "The new password is in My Journal." : "Your login is in My Journal now.",

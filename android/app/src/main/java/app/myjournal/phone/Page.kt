@@ -114,7 +114,7 @@ abstract class PageActivity : Activity() {
         })
     }
 
-    /** With your fingerprint or screen lock (once the journal's password has been typed here once). */
+    /** With your fingerprint or screen lock (once the journal's password or PIN has been typed here once). */
     protected fun openWithDevice(done: () -> Unit, failed: (String?) -> Unit) {
         prompt("Open your passwords", "My Journal", {
             try {
@@ -122,13 +122,17 @@ abstract class PageActivity : Activity() {
                 done()
             } catch (e: Exception) {
                 store.dropKey()                      // (the phone's lock was changed: type the password once more)
-                failed("Type your journal's password this time.")
+                failed("Type your journal's password or PIN this time.")
             }
         }, failed)
     }
 
-    /** With your journal's password: slow on purpose, so it's worked out away from the screen. */
+    /** With your journal's password, or its PIN: slow on purpose, so it's worked out away from the screen. After a few
+     *  wrong ones in a row, the next has to be waited for (Tries), so a PIN can't be found by trying them all. */
     protected fun openWithPassword(pw: String, done: () -> Unit, failed: (String) -> Unit) {
+        val left = Tries.left(store.tries(), System.currentTimeMillis())
+        if (left > 0) return failed(Tries.says(left))
+        store.setTries(Tries.another(store.tries(), System.currentTimeMillis()))   // (counted before it's checked)
         Thread {
             val err: String? = try {
                 val pending = store.pending()
@@ -146,8 +150,12 @@ abstract class PageActivity : Activity() {
                     val raw = store.vault()!!
                     Session.open(VaultFile.keyFor(raw, pw), raw)
                 }
+                store.setTries(null)
                 null
-            } catch (e: BadPassword) { "That's not your journal's password." }
+            } catch (e: BadPassword) {
+                val wait = Tries.left(store.tries(), System.currentTimeMillis())
+                if (wait > 0) Tries.says(wait) else "That doesn't open your journal."
+            }
             catch (e: Exception) { "Couldn't open them: ${e.message ?: "something went wrong"}." }
             main.post {
                 if (err != null) failed(err)
@@ -164,7 +172,7 @@ abstract class PageActivity : Activity() {
         }.start()
     }
 
-    /** The "locked" page: your fingerprint or screen lock, or the journal's password. */
+    /** The "locked" page: your fingerprint or screen lock, or the journal's password or PIN. */
     protected fun showUnlock(message: String? = null, opened: () -> Unit) {
         val b = clear()
         val pending = store.pending() != null
@@ -179,7 +187,7 @@ abstract class PageActivity : Activity() {
             add(err)
             val open = Look.button(this, "Open") { openWithDevice(opened) { err.text = it ?: "" } }
             add(open, full = false, gravity = Gravity.CENTER_HORIZONTAL)
-            add(Look.link(this, "use your journal's password instead", Look.SMALL + 1) { showPassword(null, opened) }, skip = 1,
+            add(Look.link(this, "use your journal's password or PIN", Look.SMALL + 1) { showPassword(null, opened) }, skip = 1,
                 full = false, gravity = Gravity.CENTER_HORIZONTAL)
             if (message == null) open.post { open.performClick() }
         } else {
@@ -192,11 +200,11 @@ abstract class PageActivity : Activity() {
         clear()
         val pending = store.pending() != null
         heading("Open your passwords")
-        add(Look.lines(this, if (pending) "Your journal's password was changed on ${pcName()}. Type the new one."
-            else "Type your journal's password: the one that opens My Journal on ${pcName()}.", Look.BIG, Look.p.ink))
+        add(Look.lines(this, if (pending) "Your journal opens with a new password or PIN on ${pcName()}. Type it here."
+            else "Type your journal's password or PIN: the one that opens My Journal on ${pcName()}.", Look.BIG, Look.p.ink))
         if (deviceLock() && !store.hasKey())
             add(Look.lines(this, "Just this once: after that, your fingerprint or screen lock opens them."))
-        val f = Look.field(this, "your journal's password", secret = true)
+        val f = Look.field(this, "password or PIN", secret = true)
         f.typeface = android.graphics.Typeface.MONOSPACE       // (every character plain, as in the journal: l, 1 and I differ)
         f.textSize = 17f
         var shown = false

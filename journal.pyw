@@ -49,7 +49,7 @@ try:
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.10"
+APP_VERSION = "1.3.11"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -1547,6 +1547,60 @@ class Vault:
         return cls.open_with_key(raw, cls.key_for(raw, password))
 
 
+def is_pin(secret):
+    """Your journal opens with a password (6 characters or more) or a PIN: exactly four digits."""
+    return bool(re.fullmatch(r"[0-9]{4}", secret))
+
+
+class WrongPins:
+    """Counts wrong PINs, so nobody can sit and try one after another: after 5 in a row, each one more has to be waited
+    for, half a minute at first and up to a quarter of an hour. Kept in a small file beside the journal, so
+    starting the app again doesn't get round it."""
+    FREE, WAITS = 5, (30, 60, 120, 300, 600, 900)
+
+    def __init__(self, path):
+        self.path = path
+
+    def read(self):
+        """(how many in a row, when the next one can be tried)"""
+        try:
+            with open(self.path, "rb") as f:
+                n, until = json.loads(Vault.unlock(f.read()))
+            return int(n), float(until)
+        except (OSError, ValueError, TypeError, zlib.error):
+            return 0, 0.0
+
+    def write(self, n, until):
+        try:
+            write_file(self.path, Vault.lock(json.dumps([n, until]).encode()))
+        except OSError:
+            pass
+
+    def wait(self):
+        """How many seconds to wait before another can be tried (0: none)."""
+        left = self.read()[1] - time.time()
+        return math.ceil(min(left, self.WAITS[-1])) if left > 0 else 0     # (if the clock's been put back: not for ever)
+
+    def one_more(self):
+        """Another PIN's about to be tried: counted before it's checked, so quitting half way isn't a free go. Gives back
+        how things were, for write() to put back if it turns out not to be the PIN's fault."""
+        was = self.read()
+        n = was[0] + 1
+        self.write(n, time.time() + self.WAITS[min(n - self.FREE, len(self.WAITS) - 1)] if n >= self.FREE else 0)
+        return was
+
+    def forget(self):
+        """The right one."""
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def says(left):
+        return f"Too many wrong PINs. Try again in {left // 60}:{left % 60:02}."
+
+
 def wipe_file(path):
     """Overwrite a file before removing it, so the old unencrypted copy doesn't linger."""
     try:
@@ -1590,6 +1644,7 @@ class Place:
     def __init__(self, cfg):
         self.cfg = cfg
         self.folder = self.key = self.salt = None
+        self.pin = False            # a PIN opens it, not a password
         self.remember = True        # False: this PC asks for the password each time instead
         try:
             with open(cfg, "rb") as f:
@@ -1597,6 +1652,7 @@ class Place:
             d = json.loads(Vault.unlock(raw) if raw.startswith(Vault.LOCKED) else raw)
             self.folder = d["folder"]
             self.salt = base64.b64decode(d["salt"])
+            self.pin = bool(d.get("pin"))
             self.remember = "key" in d
             self.key = base64.b64decode(d["key"]) if self.remember else None
         except (OSError, ValueError, KeyError, TypeError, zlib.error):
@@ -1620,12 +1676,14 @@ class Place:
                 except OSError:
                     pass
 
-    def set(self, folder, key, salt, remember=True):
+    def set(self, folder, key, salt, remember=True, pin=False):
         d = {"folder": folder, "salt": base64.b64encode(salt).decode()}
+        if pin:
+            d["pin"] = True
         if remember:
             d["key"] = base64.b64encode(key).decode()
         write_file(self.cfg, Vault.lock(json.dumps(d).encode("utf-8")))
-        self.folder, self.key, self.salt, self.remember = folder, key, salt, remember
+        self.folder, self.key, self.salt, self.remember, self.pin = folder, key, salt, remember, pin
 
     def clear(self):
         try:
@@ -1633,7 +1691,7 @@ class Place:
         except FileNotFoundError:
             pass
         self.folder = self.key = self.salt = None
-        self.remember = True
+        self.remember, self.pin = True, False
 
 
 class Store:
@@ -1659,12 +1717,14 @@ class Store:
         self.synced = None          # a fingerprint of the journal as it was when last in step with the folder
         self.offline = False        # the folder can't be reached
         self.unreadable = False     # the folder's journal won't open with this PC's key
+        self.theirs_pin = False     # ...and it's a PIN it opens with now, not a password
         self.stamp = None           # (time, size) of the folder's file when we last read or wrote it
         self.conflict = None        # this PC's changes, when the folder's journal also changed elsewhere
         # "ask for a password each time": this PC's copy is locked with the password, not Windows,
         # and the key only lives in memory once you've typed it
         self.pw_key = self.pw_salt = None
-        self.locked_raw = None      # this PC's copy, waiting for the password
+        self.pw_pin = False         # ...or with a PIN
+        self.locked_raw = None      # this PC's copy, waiting for the password (or PIN)
         self.load()
         self.fill_defaults()
         if self.place and not self.needs_password:
@@ -1674,15 +1734,23 @@ class Store:
     def needs_password(self):
         return self.locked_raw is not None or bool(self.place) and self.place.key is None
 
+    @property
+    def needs_pin(self):
+        """Whether it's a PIN it's waiting for at start-up, rather than a password."""
+        if self.locked_raw is not None:
+            return bool((Vault.backup_info(self.locked_raw) or {}).get("pin"))
+        return self.place.pin
+
     def unlock(self, password):
-        """Open with the password typed at start-up. Returns why not, or None when it's open."""
+        """Open with the password (or PIN) typed at start-up. Returns why not (False: it's the wrong one), or None when
+        it's open."""
         raw = self.locked_raw
         if raw is None:                                 # no copy on this PC: open the folder's
             try:
                 with open(self.place.path, "rb") as f:
                     raw = f.read()
             except OSError:
-                return "Your journal's folder isn't connected, and this PC has no copy of it yet."
+                return "Its folder isn't connected, and there's no copy here."
         try:
             key = Vault.key_for(raw, password)
             data = Vault.open_with_key(raw, key)
@@ -1694,12 +1762,12 @@ class Store:
                     skey = Vault.key_for(shared, password)
                     Vault.open_with_key(shared, skey)
                 except (OSError, BadPassword, ValueError, KeyError, TypeError, zlib.error):
-                    return "That password doesn't open your journal."
+                    return False
                 self.place.set(self.place.folder, skey, base64.b64decode(Vault.backup_info(shared)["salt"]),
-                               remember=False)
+                               remember=False, pin=is_pin(password))
                 self.locked_raw = None
                 return self.unlock(password)
-            return "That password doesn't open your journal."
+            return False
         except (ValueError, KeyError, TypeError, zlib.error):
             return "Your journal's file is damaged."
         head = Vault.backup_info(raw)
@@ -1710,7 +1778,7 @@ class Store:
             self.base_rev, self.dirty, self.synced = sync.get("rev"), bool(sync.get("dirty")), sync.get("synced")
         else:
             self.base_rev, self.dirty = head.get("rev"), False
-        self.pw_key, self.pw_salt = key, base64.b64decode(head["salt"])
+        self.pw_key, self.pw_salt, self.pw_pin = key, base64.b64decode(head["salt"]), is_pin(password)
         self.settings["ask_password"] = True
         self.locked_raw = None
         if self.place:
@@ -1737,18 +1805,18 @@ class Store:
         try:
             with open(src, "rb") as f:
                 data = f.read()
-            if data.startswith(Vault.BACKUP) and Vault.backup_info(data):     # locked with your password
-                self.locked_raw = data
-                theme = Vault.backup_info(data).get("theme")
-                if theme in THEMES:
-                    self.settings["theme"] = theme       # so the password box matches your book
-                return
             if data.startswith(Vault.LOCKED):
                 try:
                     data = Vault.unlock(data)
                 except OSError:
                     self.recovery = "locked"                    # locked by another Windows account or PC
                     raise
+            if data.startswith(Vault.BACKUP) and Vault.backup_info(data):     # locked with your password (or PIN)
+                self.locked_raw = data
+                theme = Vault.backup_info(data).get("theme")
+                if theme in THEMES:
+                    self.settings["theme"] = theme       # so the password box matches your book
+                return
             raw = json.loads(data.decode("utf-8"))
             sync = raw.get("sync") or {}
             self.base_rev, self.dirty, self.synced = sync.get("rev"), bool(sync.get("dirty")), sync.get("synced")
@@ -1825,12 +1893,19 @@ class Store:
     def snapshot(self):
         return json.loads(json.dumps(self.payload()))
 
+    @staticmethod
+    def label(pin):
+        """What goes on the outside of a locked journal, so it's known to ask for a PIN."""
+        return {"pin": True} if pin else {}
+
     def write_local(self, path=None):
         out = self.payload()
         if self.place and not path:
             out = dict(out, sync={"rev": self.base_rev, "dirty": self.dirty, "synced": self.synced})
         if self.pw_key:
-            data = Vault.seal(out, self.pw_key, self.pw_salt, theme=self.settings.get("theme"))
+            data = Vault.seal(out, self.pw_key, self.pw_salt, theme=self.settings.get("theme"), **self.label(self.pw_pin))
+            if self.pw_pin:                 # four digits wouldn't keep anyone out who had the file: it's locked to
+                data = Vault.lock(data)     # your Windows account as well, so it's no use without that
         else:
             data = Vault.lock(json.dumps(out, ensure_ascii=False).encode("utf-8"))
         write_file(path or self.path, data)
@@ -1905,6 +1980,7 @@ class Store:
             data = Vault.open_with_key(raw, self.place.key)
         except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
             self.unreadable = True                      # a new password, or a damaged file: leave it be
+            self.theirs_pin = bool(head.get("pin"))
             return False
         self.unreadable = False
         if self.dirty and self.has_words():         # an empty book (nothing written yet here) isn't worth keeping aside
@@ -1940,7 +2016,7 @@ class Store:
                 raise Conflict()
         rev = uuid.uuid4().hex
         write_file(path, Vault.seal(self.payload(), self.place.key, self.place.salt,
-                                    rev=rev, by=pc_name()))
+                                    rev=rev, by=pc_name(), **self.label(self.place.pin)))
         st = os.stat(path)
         self.stamp, self.base_rev, self.dirty, self.offline = (st.st_mtime_ns, st.st_size), rev, False, False
         self.synced = self.fingerprint()
@@ -3213,11 +3289,12 @@ class WaitingContent(Content):
             p.drawEllipse(QPointF(cx, cy + 10), 6, 6)
             p.drawRect(QRectF(cx - 2.5, cy + 12, 5, 16))
             return
-        pg.paint_header(p, "Waiting", "for your password", self.scroll)
+        what = "PIN" if self.app.store.theirs_pin else "password"
+        pg.paint_header(p, "Waiting", f"for your {what}", self.scroll)
         pg.draw_rules(p, self.scroll)
         folder = place.folder if place else ""
-        text = (f"Your journal is kept in {folder}, and it opens with a different password from the one this PC "
-                "remembers. It was probably changed on another PC, or in another copy of My Journal. "
+        text = (f"Your journal is kept in {folder}, and it doesn't open with the {'PIN' if self.app.pin else 'password'} this PC "
+                f"remembers{' (it has a ' + what + ' now)' if self.app.pin != self.app.store.theirs_pin else ''}. It was probably changed on another PC, or in another copy of My Journal. "
                 "Your journal isn't shown until you type it, so nothing here is mixed up with it.")
         fm = QFontMetricsF(f.hand_small)
         p.setFont(f.hand_small)
@@ -3229,7 +3306,7 @@ class WaitingContent(Content):
         self.link_k = k + 1
         p.setFont(f.hand)
         p.setPen(shade(T.red, .75) if self.hover == ("open", None) else T.red)
-        p.drawText(QPointF(pg.x0, pg.baseline(self.link_k) - self.scroll), "type the password")
+        p.drawText(QPointF(pg.x0, pg.baseline(self.link_k) - self.scroll), f"type the {what}")
         p.setFont(f.hand_small)
         x = pg.x0
         for part, key in (("settings", ("settings", None)), (" has the other choices, like keeping this PC's copy instead.", None)):
@@ -4700,7 +4777,7 @@ class PasswordListContent(Content):
                 p.setFont(f.hand_small)
                 p.setPen(T.pencil)
                 p.drawText(QRectF(pg.x0, pg.row_top(8), pg.x1 - pg.x0, pg.L), CENTER,
-                           "it opens with your journal's password")
+                           f"it opens with {app.secret()}")
             else:
                 p.setFont(f.hand)
                 p.setPen(T.ink)
@@ -4710,9 +4787,9 @@ class PasswordListContent(Content):
                 p.setFont(f.hand_small)
                 p.setPen(T.pencil)
                 sfm = QFontMetricsF(f.hand_small)
-                for j, ln in enumerate(wrap_text(sfm, "They're locked with your journal's password, on top of the "
-                                                      "journal's own encryption, and open and lock along with your "
-                                                      "journal.",
+                for j, ln in enumerate(wrap_text(sfm, f"They're locked with {app.secret() if app.journal_pw() else 'a password or PIN'}"
+                                                      ", on top of the journal's own encryption, and open and lock along with "
+                                                      "your journal.",
                                                  pg.x1 - pg.x0)):
                     p.drawText(QPointF(pg.x0, pg.baseline(3 + j)), ln)
             p.setFont(f.hand)
@@ -5326,17 +5403,18 @@ class AboutContent(ScrollingRows):
         for ln in wrap_text(fm, path.replace("\\", "\\ ").replace("/", "/ "), self.page.x1 - self.page.x0):
             out.append(("text", ln.replace("\\ ", "\\").replace("/ ", "/"), f.ui, T.pencil))
         if not place:
-            status = "on this PC only, locked with your password" if store.pw_key else \
+            status = f"on this PC only, locked with {app.secret('your password')}" if store.pw_key else \
                 f"on this PC only, locked to {OS_ACCOUNT}"
         elif store.unreadable:
-            status = "it opens with a new password now: type it below"
+            status = f"it opens with a new {'PIN' if store.theirs_pin else 'password'} now: type it below"
         elif store.offline:
             status = "not connected: changes wait on this PC till it's back"
         else:
-            status = "locked with your password, so other PCs can open it"
+            status = f"locked with {app.secret('your password')}, so other PCs can open it"
         out.append(("text", status, f.hand_small, T.red if place and (store.offline or store.unreadable) else T.pencil))
         if place and store.unreadable:
-            out.append(("links", [(("place", "reopen"), "type the new password", app.reopen_folder_journal),
+            out.append(("links", [(("place", "reopen"), f"type the new {'PIN' if store.theirs_pin else 'password'}",
+                                   app.reopen_folder_journal),
                                   (("place", "here"), "keep it on this PC only", app.keep_here)]))
         elif place:
             out.append(("links", [(("place", "folder"), "change folder", app.choose_folder),
@@ -5344,13 +5422,15 @@ class AboutContent(ScrollingRows):
         else:
             out.append(("links", [(("place", "folder"), "keep it in a folder", app.choose_folder)]))
         out += [("text", "", f.hand, T.ink),
-                ("text", "Lock it with your password when…", f.hand, T.ink),
+                ("text", "Lock it when…", f.hand, T.ink),
                 ("switch", "My Journal starts", f.hand, T.ink, "ask_password"),
                 ("switch", "the book's minimized", f.hand, T.ink, "lock_minimize"),
                 ("switch", "it's closed to the tray", f.hand, T.ink, "lock_close"),
-                ("idle", "it's left alone for", f.hand, T.ink)]
+                ("idle", "it's left alone for", f.hand, T.ink),
+                ("with", "and open it with", f.hand, T.ink)]
         if app.journal_pw():
-            out.append(("links", [(("pw", "change"), "change your journal's password", app.change_password)]))
+            out.append(("links", [(("pw", "change"), "change your PIN" if app.pin else "change your journal's password",
+                                   app.change_password)]))
         out += [
                 ("text", "", f.hand, T.ink),
                 ("text", "Backups", f.hand, T.ink),
@@ -5383,6 +5463,9 @@ class AboutContent(ScrollingRows):
             if row[0] == "idle":
                 for r, m in self.idle_choices(k):
                     out.append((r, ("idle", m), lambda m=m: self.app.set_lock_idle(m)))
+            if row[0] == "with":
+                for r, pin, _ in self.with_choices(k):
+                    out.append((r, ("with", pin), lambda pin=pin: self.app.open_with(pin)))
             if row[0] != "links":
                 continue
             x, y = pg.x0, pg.baseline(k) - fm.ascent()
@@ -5406,6 +5489,39 @@ class AboutContent(ScrollingRows):
             x += w + gap
         return out
 
+    def with_choices(self, k):
+        """Where "a password" and "a 4-digit PIN" sit on row k, right-aligned: [(rect, is it the PIN, words)]."""
+        pg, fm = self.page, QFontMetricsF(self.f.hand)
+        out, x = [], pg.x1 - 2
+        for pin, t in ((True, "a 4-digit PIN"), (False, "a password")):
+            w = fm.horizontalAdvance(t)
+            out.insert(0, (QRectF(x - w - 4, pg.baseline(k) - fm.ascent() - 2, w + 8, fm.height() + 4), pin, t))
+            x -= w + 22
+        return out
+
+    def paint_with(self, p, k):
+        """What it opens with: yours, ringed in red ink like "today"; neither, till you've chosen one."""
+        pg, T, f = self.page, self.T, self.f
+        fm = QFontMetricsF(f.hand)
+        p.setFont(f.hand)
+        for r, pin, t in self.with_choices(k):
+            mine = bool(self.app.journal_pw()) and pin == self.app.pin
+            p.setPen(T.ink if mine else shade(T.red, .75) if self.hover == ("with", pin) else T.red)
+            p.drawText(QPointF(r.left() + 4, pg.baseline(k)), t)
+            if mine:
+                self.ring(p, r.left() + 4, pg.baseline(k), fm.horizontalAdvance(t), 1.5, 14, 2)
+
+    def ring(self, p, x, base, w, tilt=4, out=7, up=0):
+        """Round these words, in red ink (longer ones need more room at the ends)."""
+        high = QFontMetricsF(self.f.hand).ascent() * .78 + up
+        r = QRectF(x - out, base - high - 3, w + 2 * out, high + 9 + up)
+        p.save()
+        p.setPen(QPen(self.T.red, 1.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.translate(r.center()); p.rotate(-tilt); p.translate(-r.center())
+        p.drawEllipse(r)
+        p.restore()
+
     def paint_idle(self, p, k):
         pg, T, f = self.page, self.T, self.f
         fm = QFontMetricsF(f.hand)
@@ -5416,14 +5532,7 @@ class AboutContent(ScrollingRows):
             p.setPen(shade(T.red, .75) if self.hover == ("idle", m) else T.red if m != chosen else T.ink)
             p.drawText(QPointF(r.left() + 4, pg.baseline(k)), t)
             if m == chosen:                          # the choice, ringed in red ink like "today"
-                num = fm.horizontalAdvance(t.replace(" min", ""))
-                ring = QRectF(r.left() + 4 - 7, pg.baseline(k) - fm.ascent() * .78 - 3, num + 14, fm.ascent() * .78 + 9)
-                p.save()
-                p.setPen(QPen(T.red, 1.5))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.translate(ring.center()); p.rotate(-4); p.translate(-ring.center())
-                p.drawEllipse(ring)
-                p.restore()
+                self.ring(p, r.left() + 4, pg.baseline(k), fm.horizontalAdvance(t.replace(" min", "")))
 
     def paint_rows(self, p):
         pg, T, f = self.page, self.T, self.f
@@ -5437,7 +5546,9 @@ class AboutContent(ScrollingRows):
                 paint_switch(p, T, QRectF(pg.x1 - 48, pg.baseline(k) - 19, 46, 24), self.knob[row[4]])
             if row[0] == "idle":
                 self.paint_idle(p, k)
-            if row[0] in ("text", "switch", "idle"):
+            if row[0] == "with":
+                self.paint_with(p, k)
+            if row[0] in ("text", "switch", "idle", "with"):
                 _, text, font, color = row[:4]
                 p.setFont(font)
                 p.setPen(color)
@@ -9097,6 +9208,7 @@ class PasswordBox(ConfirmBox):
             p.setFont(f.hand_small)
             p.setPen(T.red)
             p.drawText(QPointF(r.left() + self.PAD, self.field_baseline(self.n_fields - 1) + 32), self.error)
+            p.setFont(f.hand)                        # (the buttons come next, in their own size)
 
     def clear_error(self):
         if self.error:
@@ -9139,6 +9251,220 @@ class PasswordBox(ConfirmBox):
         ok = QDialog.focusNextPrevChild(self, nxt)  # Tab moves between the password boxes
         self.update()
         return ok
+
+
+class PinBox(PasswordBox):
+    """Asks for your 4-digit PIN: it's checked as soon as the last digit's in. check(pin) gives None if it's right, how
+    many seconds there are to wait after too many wrong ones, or what to say."""
+    SLOT, GAP = 34, 20
+
+    def __init__(self, app, parent, title, text, check, yes, no="Cancel"):
+        self.waiting = QTimer()                      # counting down, after too many wrong ones
+        super().__init__(app, parent, title, text, [""], self.answer, yes, no)
+        self.right = check
+        self.digits = self.fields[0]                 # what's typed: drawn as dots, a line under each
+        self.digits.setMaxLength(4)
+        self.digits.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.digits.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly | Qt.InputMethodHint.ImhSensitiveData)
+        self.digits.setStyleSheet("QLineEdit { background: transparent; border: none; color: transparent;"
+                                  " selection-background-color: transparent; selection-color: transparent; }")
+        first, last = self.slot(0), self.slot(3)
+        self.digits.setGeometry(QRectF(first.left() - 8, first.top(), last.right() - first.left() + 16, first.height()).toRect())
+        self.digits.textEdited.connect(self.typed)
+        self.waiting.setInterval(250)
+        self.waiting.timeout.connect(self.wait)
+        self.wait()
+
+    @classmethod
+    def get(cls, app, parent, title, text, check, yes="OK", no="Cancel"):
+        box = cls(app, parent, title, text, check, yes, no)
+        return box.values if box.exec() == QDialog.DialogCode.Accepted else None
+
+    def slot(self, i):
+        """Where the i-th digit goes."""
+        w = 4 * self.SLOT + 3 * self.GAP
+        x = self.paper().center().x() - w / 2 + i * (self.SLOT + self.GAP)
+        return QRectF(x, self.field_baseline(0) - 24, self.SLOT, 30)
+
+    def wait(self):
+        """Too many wrong ones: nothing can be typed until the time's up."""
+        left = self.app.wrong_pins.wait()
+        if left:
+            self.error = WrongPins.says(left)
+            self.digits.setEnabled(False)
+            self.waiting.start()
+        elif self.waiting.isActive():
+            self.waiting.stop()
+            self.error = ""
+            self.digits.setEnabled(True)
+            self.digits.setFocus()
+        self.update()
+
+    def typed(self, text):
+        clean = re.sub("[^0-9]", "", text)
+        if clean != text:
+            self.digits.setText(clean)
+        self.update()
+        if is_pin(clean):
+            QTimer.singleShot(90, self.all_in)       # (once the last dot's been drawn)
+
+    def all_in(self):
+        if self.isVisible() and self.values is None and is_pin(self.digits.text()):
+            self.try_accept()
+
+    def answer(self, v):
+        if self.waiting.isActive():
+            return self.error
+        if not is_pin(v[0]):
+            return self.error or "Your PIN is four digits."
+        why = self.right(v[0])
+        if why is False:
+            return "That isn't your PIN."
+        return WrongPins.says(why) if isinstance(why, int) else why
+
+    def try_accept(self):
+        super().try_accept()
+        if self.values is None:
+            self.digits.clear()
+            self.wait()
+
+    def paint_extra(self, p, r):
+        T, f = self.app.T, self.app.fonts
+        n, off = len(self.digits.text()), self.waiting.isActive()
+        for i in range(4):
+            s = self.slot(i)
+            p.setPen(QPen(qc(T.ink, 45 if off else 190 if i == n and self.digits.hasFocus() else 90), 1.6))
+            p.drawLine(QPointF(s.left(), s.bottom()), QPointF(s.right(), s.bottom()))
+            if i < n:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(T.ink)
+                p.drawEllipse(s.center() + QPointF(0, 1), 5.5, 5.5)
+        if self.error:
+            p.setFont(f.hand_small)
+            p.setPen(T.red)
+            p.drawText(QPointF(r.left() + self.PAD, self.field_baseline(0) + 32), self.error)
+            p.setFont(f.hand)
+
+
+class ChooseBox(PasswordBox):
+    """Choosing what your journal opens with: a password, or a 4-digit PIN, typed twice. If it's being changed (now: the
+    "password" or "PIN" it has), that one's typed first; check(secret) says if it's right, as a PinBox's does."""
+    TABS_H = 40
+
+    def __init__(self, app, parent, title, text, yes, pin=False, now="", check=None):
+        self.now, self.first, self.pin, self.back_to = now, 1 if now else 0, None, 0
+        super().__init__(app, parent, title, text, ([f"your {now} now"] if now else []) + ["", ""], self.right, yes)
+        self.is_it = check
+        for ed in self.fields:
+            ed.textEdited.connect(lambda text, ed=ed: self.typed(ed, text))
+        if now == "PIN":
+            self.fields[0].setMaxLength(4)
+        self.turn(pin)
+
+    # the two of them, above the lines for the new one
+    def extra_height(self):
+        return super().extra_height() + self.TABS_H
+
+    def field_baseline(self, i):
+        return super().field_baseline(i) + (self.TABS_H if i >= self.first else 0)
+
+    def tab_rects(self):
+        fm, x, y = QFontMetricsF(self.app.fonts.hand), self.paper().left() + self.PAD, self.field_baseline(self.first) - 60
+        out = []
+        for pin, name in ((False, "a password"), (True, "a 4-digit PIN")):
+            w = fm.horizontalAdvance(name)
+            out.append((pin, name, QRectF(x, y, w, 28)))
+            x += w + 26
+        return out
+
+    def turn(self, pin):
+        """A password, or a PIN."""
+        if pin == self.pin:
+            return
+        self.pin, self.error = pin, ""
+        for ed, hint in zip(self.fields[-2:], ("four digits", "the same four again") if pin else
+                            ("a new password" if self.now else "password", "the same password again")):
+            ed.clear()
+            ed.setMaxLength(4 if pin else 32767)
+            ed.setPlaceholderText(hint)
+        if self.isVisible():
+            self.fields[0 if self.now and not self.fields[0].text() else self.first].setFocus()
+        self.update()
+
+    def digits_only(self, ed):
+        return self.pin if ed in self.fields[-2:] else self.now == "PIN"
+
+    def typed(self, ed, text):
+        if not self.digits_only(ed):
+            return
+        clean = re.sub("[^0-9]", "", text)
+        if clean != text:
+            ed.setText(clean)
+        if is_pin(clean) and ed is not self.fields[-1]:      # (four digits in: on to the next line)
+            self.fields[self.fields.index(ed) + 1].setFocus()
+            self.update()
+
+    def right(self, v):
+        self.back_to = 0
+        if self.now:
+            why = self.is_it(v[0])
+            if why is False:
+                return f"That isn't your {'PIN' if self.now == 'PIN' else 'password'}."
+            if why is not None:
+                return WrongPins.says(why) if isinstance(why, int) else why
+        self.back_to = self.first
+        new, again = v[-2:]
+        if self.pin:
+            if not is_pin(new):
+                return "A PIN is four digits."
+            if new != again:
+                return "Those two PINs don't match."
+        else:
+            if is_pin(new):
+                return "For a 4-digit PIN, choose it above."
+            if len(new) < 6:
+                return "Use at least 6 characters" + (" for the new one." if self.now else ".")
+            if new != again:
+                return "The new passwords don't match." if self.now else "Those two passwords don't match."
+        if self.now and new == v[0]:
+            return "That's the same as the one you have now."
+
+    def try_accept(self):
+        super().try_accept()
+        if self.values is None:                      # back to the line it's about
+            for ed in self.fields[self.back_to:] if self.digits_only(self.fields[self.back_to]) else []:
+                ed.clear()
+            self.fields[self.back_to].setFocus()
+            self.fields[self.back_to].selectAll()
+            self.update()
+
+    def button_at(self, pos):
+        return next((f"tab {name}" for _, name, r in self.tab_rects() if r.adjusted(-6, -4, 6, 4).contains(pos)), None) or \
+            super().button_at(pos)
+
+    def mousePressEvent(self, e):
+        for pin, name, _ in self.tab_rects():
+            if e.button() == Qt.MouseButton.LeftButton and self.button_at(e.position()) == f"tab {name}":
+                self.turn(pin)
+                return
+        super().mousePressEvent(e)
+
+    def paint_extra(self, p, r):
+        super().paint_extra(p, r)
+        T = self.app.T
+        p.setFont(self.app.fonts.hand)
+        for pin, name, tr in self.tab_rects():
+            on = pin == self.pin
+            p.setPen(T.ink if on else (qc(T.ink, 190) if self.hover == f"tab {name}" else T.pencil))
+            p.drawText(tr, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), name)
+            if on:
+                p.setPen(QPen(T.red, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(tr.left(), tr.bottom()), QPointF(tr.right(), tr.bottom()))
+
+    @classmethod
+    def choose(cls, app, parent, title, text, yes, **k):
+        box = cls(app, parent, title, text, yes, **k)
+        return box.values if box.exec() == QDialog.DialogCode.Accepted else None
 
 
 # ---------------------------------------------------------------- sounds
@@ -9522,15 +9848,13 @@ class App:
         qapp.setWindowIcon(self.icon)
         self.sounds = Sounds(self)
         qapp.installEventFilter(self.sounds)
-        typed = []                                   # the password, if it's typed to open the journal now
+        here = os.path.dirname(os.path.abspath(DATA_PATH))
+        self.wrong_pins = WrongPins(os.path.join(here, "tries.dat"))
+        typed = None                                 # the password (or PIN), if it's typed to open the journal now
         if self.store.needs_password:
-            def opens(v):
-                why = self.store.unlock(v[0])
-                if not why:
-                    typed.append(v[0])
-                return why
-            if not PasswordBox.get(self, None, "My Journal is locked", "Type your password to open your journal.",
-                                   ["password"], opens, yes="Open", no="Quit"):
+            typed = self.ask_secret(None, "My Journal is locked", "Type {it} to open your journal.", self.store.unlock,
+                                    yes="Open", no="Quit", who="your password", pin=self.store.needs_pin)
+            if typed is None:
                 raise SystemExit(0)
             self.T = Theme(self.settings["theme"])
         self.settings["ask_password"] = bool(self.store.pw_key)
@@ -9559,7 +9883,7 @@ class App:
             self.book.show()
         else:
             self.book_locked = self.locks("close")  # (waiting in the tray, as if it had been closed)
-        self.vault_open(typed[0] if typed else None)  # Passwords open with the journal: no second password
+        self.vault_open(typed)                       # Passwords open with the journal: no second password
         self.last_input = time.monotonic()           # when you last typed, clicked or moved the mouse in the app
         self.idle_watch = IdleWatch(self)
         qapp.installEventFilter(self.idle_watch)
@@ -9660,7 +9984,53 @@ class App:
         self.book.right.update()
         return self.settings[key]
 
-    # -- your journal's password: one password for start-up, the folder and Passwords
+    # -- your journal's password: one password for start-up, the folder and Passwords. Or a 4-digit PIN, if you'd
+    #    rather: it's one or the other, and opens the same things ("password" below can be either)
+    @property
+    def pin(self):
+        """Whether your journal opens with a PIN, rather than a password."""
+        st = self.store
+        if st.place and st.place.key:
+            return st.place.pin
+        if st.pw_key:
+            return st.pw_pin
+        return bool((self.settings.get("journal_pw") or {}).get("pin"))
+
+    def secret(self, who="your journal's password"):
+        """What it's called: "your journal's password" (or however that's put), or "your PIN"."""
+        return "your PIN" if self.pin else who
+
+    def is_it(self, secret, check=None, pin=None):
+        """Is this your password, or your PIN? None if it is, False if it isn't, how many seconds there are to wait
+        (after too many wrong PINs), or something else that's wrong. check: how to tell, if not the usual way."""
+        check = check or (lambda x: None if self.is_journal_pw(x) else False)
+        if not (self.pin if pin is None else pin):
+            return check(secret)
+        left = self.wrong_pins.wait()
+        if left:
+            return left
+        was = self.wrong_pins.one_more()
+        why = check(secret)
+        if why is None:
+            self.wrong_pins.forget()
+        elif why is not False:                       # (the file's damaged, say: that's not the PIN's fault)
+            self.wrong_pins.write(*was)
+        return why
+
+    def ask_secret(self, parent, title, text, check, yes, no="Cancel", who="your journal's password", pin=None):
+        """Ask for your password, or your PIN: "{it}" in the text is whichever it is. check(typed) gives None if it's
+        right, False if it isn't, or what else is wrong. Gives what was typed, or None if cancelled."""
+        pin = self.pin if pin is None else pin
+        text = text.replace("{it}", "your PIN" if pin else who)
+        if pin:
+            vals = PinBox.get(self, parent, title, text, lambda x: self.is_it(x, check, True), yes, no)
+        else:
+            def right(v):
+                why = check(v[0])
+                return f"That isn't {who}." if why is False else why
+            vals = PasswordBox.get(self, parent, title, text, ["password" if who == "your password" else who], right, yes, no)
+        return vals[0] if vals else None
+
     def journal_pw(self):
         """(salt, key) your journal's password makes, or None if it hasn't got one yet."""
         st = self.store
@@ -9681,38 +10051,45 @@ class App:
         key = Vault.key_from(password, jp[0], Vault.KDF["n"], Vault.KDF["r"], Vault.KDF["p"])
         return hmac.compare_digest(key, jp[1])
 
-    def remember_journal_pw(self, salt, key):
+    def remember_journal_pw(self, salt, key, pin):
         """Keep what's needed to check the password (not the password) inside the encrypted journal."""
-        self.settings["journal_pw"] = {"salt": base64.b64encode(salt).decode(), "key": base64.b64encode(key).decode()}
+        self.settings["journal_pw"] = dict({"salt": base64.b64encode(salt).decode(), "key": base64.b64encode(key).decode()},
+                                           **Store.label(pin))
 
-    def ask_journal_pw(self, title, text, yes):
-        """Your journal's password, typed (and checked), or chosen if it hasn't got one yet. None if cancelled."""
+    def ask_journal_pw(self, title, text, yes, pin=False):
+        """Your journal's password (or PIN), typed and checked; or if it hasn't got one yet, chosen: a password or a PIN,
+        whichever you'd like (pin: which it offers first). None if cancelled."""
         if self.journal_pw():
-            vals = PasswordBox.get(self, self.book, title, text + " Type your journal's password.",
-                                   ["your journal's password"],
-                                   lambda v: None if self.is_journal_pw(v[0]) else "That isn't your journal's password.",
-                                   yes=yes)
-            return vals[0] if vals else None
-
-        def check(v):
-            if len(v[0]) < 6:
-                return "Use at least 6 characters."
-            if v[0] != v[1]:
-                return "Those two passwords don't match."
-        vals = PasswordBox.get(self, self.book, title,
-                               text + " Your journal hasn't got a password yet, so choose one. It's the same one for "
-                               "everything that asks for a password. It can't be recovered if you forget it.",
-                               ["password", "the same password again"], check, yes=yes)
+            return self.ask_secret(self.book, title, text + " Type {it}.", self.is_journal_pw_or_not, yes)
+        vals = ChooseBox.choose(self, self.book, title, text + " Choose a password or a 4-digit PIN. It's the same "
+                                "one for everything that asks, and it can't be recovered if you forget it.",
+                                yes, pin=pin)
         if not vals:
             return None
         key, salt = Vault.new_key(vals[0])
-        self.remember_journal_pw(salt, key)
+        self.remember_journal_pw(salt, key, is_pin(vals[0]))
+        self.wrong_pins.forget()
         return vals[0]
 
-    def change_password(self):
+    def is_journal_pw_or_not(self, secret):
+        return None if self.is_journal_pw(secret) else False
+
+    def open_with(self, pin):
+        """Settings: a password, or a PIN? Chosen now, if there isn't one yet; or changed from one to the other."""
+        if not self.journal_pw():
+            if self.ask_journal_pw("What should it open with?", "This is for when your journal's locked, for your "
+                                   "Passwords, and for keeping it in a folder.", "Keep it", pin=pin):
+                self.save_now()
+                self.book.right.update()
+        elif pin != self.pin:
+            self.change_password(pin)
+
+    def change_password(self, pin=None):
+        """Change your journal's password or PIN, or have one instead of the other (pin: which it offers first)."""
         st = self.store
         if not self.journal_pw():
             return
+        had, pin = self.pin, self.pin if pin is None else pin
         self.save_now()
         if st.place and (st.offline or st.unreadable):
             ConfirmBox.tell(self, self.book, "Plug in your journal's drive first",
@@ -9720,24 +10097,18 @@ class App:
                             "password too. Try again once it's connected.")
             return
 
-        def check(v):
-            if not self.is_journal_pw(v[0]):
-                return "That isn't your journal's current password."
-            if len(v[1]) < 6:
-                return "Use at least 6 characters for the new one."
-            if v[1] != v[2]:
-                return "The new passwords don't match."
-            if v[1] == v[0]:
-                return "That's the same as your current password."
-        text = ("The new password is for everything that asks for one: starting My Journal, your folder and "
-                "Passwords. It can't be recovered if you forget it.")
+        text = ("The new one is for everything that asks: starting My Journal, your folder and Passwords. It can't be "
+                "recovered if you forget it.")
         if st.place:
-            text += " Your other PCs will ask for it the next time they open the folder."
-        vals = PasswordBox.get(self, self.book, "Change your journal's password", text,
-                               ["current password", "new password", "the new password again"], check, yes="Change")
+            text += (" Your other PCs will ask for it too. In a folder, a PIN is easy to work out for anyone who gets hold "
+                     "of the file, so a password is much safer.")
+        vals = ChooseBox.choose(self, self.book, "Use a PIN instead" if pin and not had else "Use a password instead"
+                                if had and not pin else "Change your PIN" if had else "Change your journal's password",
+                                text, "Change", pin=pin, now="PIN" if had else "password", check=self.is_it)
         if not vals:
             return
         old, new = vals[0], vals[1]
+        pin = is_pin(new)
         if st.vault:                                 # Passwords: open with the old one, lock with the new
             raw = base64.b64decode(st.vault)
             try:
@@ -9751,22 +10122,27 @@ class App:
                 if self.vault is not None:
                     self.vault.update(key=vkey, salt=vsalt, entries=entries)
         key, salt = Vault.new_key(new)
-        self.remember_journal_pw(salt, key)
+        self.remember_journal_pw(salt, key, pin)
+        self.wrong_pins.forget()
         self.menu_passes.clear()                     # the browser's menu asks for the new one
         if st.pw_key:
-            st.pw_key, st.pw_salt = key, salt
+            st.pw_key, st.pw_salt, st.pw_pin = key, salt, pin
         if st.place:
             try:
-                st.place.set(st.place.folder, key, salt, remember=st.place.remember)
+                st.place.set(st.place.folder, key, salt, remember=st.place.remember, pin=pin)
             except OSError as err:
                 ConfirmBox.tell(self, self.book, "Couldn't change it", f"{err.strerror or err}")
                 return
         self.save_now()
-        msg = "Your journal's password is changed. Use the new one from now on."
+        what = "PIN" if pin else "password"
+        msg = f"Your journal opens with your new {what} from now on." + (f" Its old {'PIN' if had else 'password'} is gone."
+                                                                          if had != pin else "")
         if st.place and (st.offline or st.dirty):
-            msg += (" The journal in your folder couldn't be saved yet: it gets the new password as soon as the "
+            msg += (f" The journal in your folder couldn't be saved yet: it gets the new {what} as soon as the "
                     "folder can be reached.")
-        ConfirmBox.tell(self, self.book, "Password changed", msg)
+        ConfirmBox.tell(self, self.book, "Password changed" if not pin else "PIN changed" if had else "That's your PIN now", msg)
+        self.book.left.update()
+        self.book.right.update()
 
     def reopen_folder_journal(self):
         """The folder's journal won't open with what this PC remembers: its password was changed on another PC."""
@@ -9779,27 +10155,29 @@ class App:
         except OSError:
             ConfirmBox.tell(self, self.book, "Can't reach your journal's folder", "Plug its drive in and try again.")
             return
-        got = {}
+        got, theirs = {}, bool((Vault.backup_info(raw) or {}).get("pin"))
 
-        def check(v):
+        def check(typed):
             try:
-                key = Vault.key_for(raw, v[0])
+                key = Vault.key_for(raw, typed)
                 Vault.open_with_key(raw, key)
                 got["key"] = key
             except BadPassword:
-                return "That password doesn't open it."
+                return False
             except (ValueError, KeyError, TypeError, zlib.error):
                 return "The journal there is damaged."
-        if not PasswordBox.get(self, self.book, "Your journal's password changed",
-                               "The journal in your folder opens with a different password now, so it was probably "
-                               "changed on another PC. Type the new password to keep using it here.",
-                               ["new password"], check, yes="Open"):
+        what = "PIN" if theirs else "password"
+        typed = self.ask_secret(self.book, f"Your journal's {what} changed",
+                                f"The journal in your folder opens with a {'different ' if theirs == self.pin else ''}{what} "
+                                "now, so it was probably changed on another PC. Type the new one to keep using it here.",
+                                check, yes="Open", who="the new password", pin=theirs)
+        if typed is None:
             return
-        salt = base64.b64decode(Vault.backup_info(raw)["salt"])
-        st.place.set(st.place.folder, got["key"], salt, remember=st.place.remember)
+        salt, pin = base64.b64decode(Vault.backup_info(raw)["salt"]), is_pin(typed)
+        st.place.set(st.place.folder, got["key"], salt, remember=st.place.remember, pin=pin)
         if st.pw_key:
-            st.pw_key, st.pw_salt = got["key"], salt
-        self.remember_journal_pw(salt, got["key"])
+            st.pw_key, st.pw_salt, st.pw_pin = got["key"], salt, pin
+        self.remember_journal_pw(salt, got["key"], pin)
         st.unreadable, st.stamp = False, None
         self.told_unreadable = False
         was_offline = st.offline
@@ -9811,8 +10189,8 @@ class App:
     def ensure_journal_pw(self):
         """The locks open with your journal's password: if it hasn't got one yet, choose one. False if cancelled."""
         return bool(self.journal_pw()) or self.ask_journal_pw(
-            "Lock your journal?", "When it's locked, My Journal asks for your journal's password before the book "
-            "opens again.", "Turn on") is not None
+            "Lock your journal?", "Once it's locked, the book doesn't open again until you've typed your password or "
+            "PIN.", "Turn on") is not None
 
     def set_lock_idle(self, minutes):
         if minutes == self.settings.get("lock_idle"):
@@ -9830,32 +10208,28 @@ class App:
         self.save_now()
         if on:
             if st.place:
-                def check(v):
-                    if not st.password_matches(v[0], st.place.salt):
-                        return "That isn't your journal's password."
-                text = ("Each time My Journal starts, it'll ask for your journal's password before it opens, "
-                        "and this PC will stop remembering it. Type the password to turn this on.")
-                vals = PasswordBox.get(self, self.book, "Ask for your password?", text, ["password"], check, yes="Turn on")
-                if vals:
-                    st.pw_key, st.pw_salt = st.place.key, st.place.salt
-                    st.place.set(st.place.folder, st.place.key, st.place.salt, remember=False)
-            elif self.ask_journal_pw("Ask for your password?",
-                                     "Each time My Journal starts, it'll ask for your journal's password before it "
-                                     "opens, and your journal on this PC is locked with it.", "Turn on"):
+                if self.ask_secret(self.book, f"Ask for {self.secret('your password')}?",
+                                   "Each time My Journal starts, it'll ask for {it} before it opens, and this PC will stop "
+                                   "remembering it. Type it now to turn this on.",
+                                   lambda x: None if st.password_matches(x, st.place.salt) else False, yes="Turn on"):
+                    st.pw_key, st.pw_salt, st.pw_pin = st.place.key, st.place.salt, st.place.pin
+                    st.place.set(st.place.folder, st.place.key, st.place.salt, remember=False, pin=st.place.pin)
+            elif self.ask_journal_pw(f"Ask for {self.secret('your password')}?" if self.journal_pw() else "Ask when it starts?",
+                                     f"Each time My Journal starts, it'll ask for "
+                                     f"{self.secret() if self.journal_pw() else 'your password or PIN'} before it opens, and "
+                                     "your journal on this PC is locked with it.", "Turn on"):
+                pin = self.pin
                 st.pw_salt, st.pw_key = self.journal_pw()
-        else:
-            def check(v):
-                if not st.password_matches(v[0]):
-                    return "That isn't your journal's password."
-            vals = PasswordBox.get(self, self.book, "Stop asking for your password?",
-                                   "Type your journal's password to turn this off. My Journal will then open "
-                                   "without asking, on this PC.", ["your journal's password"], check, yes="Turn off")
-            if vals:
-                if not st.place:
-                    self.remember_journal_pw(st.pw_salt, st.pw_key)     # still your journal's password
-                if st.place:
-                    st.place.set(st.place.folder, st.place.key, st.place.salt, remember=True)
-                st.pw_key = st.pw_salt = None           # (the other locks stay: they use the password kept above)
+                st.pw_pin = pin
+        elif self.ask_secret(self.book, f"Stop asking for {self.secret('your password')}?",
+                             "Type {it} to turn this off. My Journal will then open without asking, on this PC.",
+                             lambda x: None if st.password_matches(x) else False, yes="Turn off"):
+            if not st.place:
+                self.remember_journal_pw(st.pw_salt, st.pw_key, st.pw_pin)     # still your journal's password
+            if st.place:
+                st.place.set(st.place.folder, st.place.key, st.place.salt, remember=True, pin=st.place.pin)
+            st.pw_key = st.pw_salt = None               # (the other locks stay: they use the password kept above)
+            st.pw_pin = False
         self.settings["ask_password"] = bool(st.pw_key)
         self.save_now()
         return self.settings["ask_password"]
@@ -9937,7 +10311,7 @@ class App:
         snap, st.conflict = st.conflict, None
         pc = "".join(c if c.isalnum() else "-" for c in (pc_name() or "this-pc").lower())
         name = f"journal-changes-from-{pc}-{dt.datetime.now():%Y-%m-%d-%H%M%S}.myjournal"
-        data = Vault.seal(snap, st.place.key, st.place.salt)
+        data = Vault.seal(snap, st.place.key, st.place.salt, **Store.label(st.place.pin))
         where = None
         for folder in (st.place.folder, os.path.dirname(os.path.abspath(DATA_PATH))):
             try:
@@ -9951,7 +10325,7 @@ class App:
                         "The journal in your folder was changed on another PC while this one had changes it "
                         "hadn't saved there yet. The book now shows the other PC's version.\n\n" +
                         (f"What this PC had written is kept as:\n{where}\n\nTo look at it, use import a backup "
-                         "in Settings, with your journal's password." if where else
+                         f"in Settings, with {self.secret()}." if where else
                          "This PC's changes couldn't be kept.").replace("\\", "\\\u200b"))
 
     def choose_folder(self):
@@ -9993,14 +10367,14 @@ class App:
             ConfirmBox.tell(self, self.book, "That folder has a file in the way",
                             f"There's a file called {SHARED_NAME} there, but it isn't a journal. Choose another folder.")
             return
-        got = {}
+        got, theirs = {}, bool(head.get("pin"))
 
-        def check(v):
+        def check(typed):
             try:
-                key = Vault.key_for(raw, v[0])
-                got["data"], got["key"] = Vault.open_with_key(raw, key), key
+                key = Vault.key_for(raw, typed)
+                got["data"], got["key"], got["pin"] = Vault.open_with_key(raw, key), key, is_pin(typed)
             except BadPassword:
-                return "That password doesn't open this journal."
+                return False
             except (ValueError, KeyError, TypeError, zlib.error):
                 return "This journal file is damaged."
         try:
@@ -10011,12 +10385,13 @@ class App:
         by = f" on {head['by']}" if head.get("by") else ""
         if st.place:                         # the same journal somewhere new (a new drive letter, say)?
             try:
-                got["data"], got["key"] = Vault.open_with_key(raw, st.place.key), st.place.key
+                got["data"], got["key"], got["pin"] = Vault.open_with_key(raw, st.place.key), st.place.key, st.place.pin
             except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
                 pass
-        if "data" not in got and not PasswordBox.get(self, self.book, "Open the journal there",
-                               f"That folder already has a journal, last saved{by} on {when}. "
-                               "Type its password to use it on this PC.", ["password"], check, yes="Open"):
+        if "data" not in got and self.ask_secret(self.book, "Open the journal there",
+                                                 f"That folder already has a journal, last saved{by} on {when}. "
+                                                 f"Type its {'PIN' if theirs else 'password'} to use it on this PC.", check,
+                                                 yes="Open", who="its password", pin=theirs) is None:
             return
         data = got["data"]
         pages, todos, notes = len(data.get("journal", {})), len(data.get("todos", [])), len(data.get("notes", []))
@@ -10030,9 +10405,9 @@ class App:
             st.save(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)),
                                  f"before-switch-{dt.datetime.now():%Y%m%d-%H%M%S}.dat"))
             salt = base64.b64decode(head["salt"])
-            st.place.set(folder, got["key"], salt, remember=not st.pw_key)
+            st.place.set(folder, got["key"], salt, remember=not st.pw_key, pin=got["pin"])
             if st.pw_key:                  # this PC's copy now goes by that journal's password
-                st.pw_key, st.pw_salt = got["key"], salt
+                st.pw_key, st.pw_salt, st.pw_pin = got["key"], salt, got["pin"]
         except OSError as err:
             ConfirmBox.tell(self, self.book, "Couldn't switch", f"{err.strerror or err}")
             return
@@ -10051,23 +10426,26 @@ class App:
         """Put this journal in the folder, locked with a password so other PCs can open it too."""
         st = self.store
         if st.place:                       # moving from one chosen folder to another: same password
-            key, salt = st.place.key, st.place.salt
+            key, salt, pin = st.place.key, st.place.salt, st.place.pin
         else:
+            has = self.journal_pw()
             if not self.ask_journal_pw("Keep it in a folder",
                                        f"Your journal, to-dos and sticky notes will be kept in {show(folder)}, locked "
-                                       "with your journal's password, so My Journal on another PC can open them too. "
-                                       "You'll type it once on each PC.", "Move"):
+                                       f"with {self.secret() if has else 'a password or PIN'}, so My Journal on another PC can "
+                                       "open them too. You'll type it once on each PC." +
+                                       ("" if has and not self.pin else " A PIN is easy to work out for anyone who gets hold "
+                                        "of that file, so a password is much safer here."), "Move"):
                 return
-            salt, key = self.journal_pw()
+            (salt, key), pin = self.journal_pw(), self.pin
         old = st.place.folder if st.place else None
         rev = uuid.uuid4().hex
         try:
-            write_file(target, Vault.seal(st.payload(), key, salt, rev=rev, by=pc_name()))
+            write_file(target, Vault.seal(st.payload(), key, salt, rev=rev, by=pc_name(), **Store.label(pin)))
             with open(target, "rb") as f:
                 Vault.open_with_key(f.read(), key)                 # read it back before relying on it
-            st.place.set(folder, key, salt, remember=not st.pw_key)
+            st.place.set(folder, key, salt, remember=not st.pw_key, pin=pin)
             if st.pw_key:
-                st.pw_key, st.pw_salt = key, salt
+                st.pw_key, st.pw_salt, st.pw_pin = key, salt, pin
         except (OSError, ValueError, BadPassword) as err:
             ConfirmBox.tell(self, self.book, "Couldn't move your journal",
                             f"{getattr(err, 'strerror', None) or err or 'The copy in that folder could not be read back.'}")
@@ -10080,7 +10458,7 @@ class App:
         self.refresh_about()
         ConfirmBox.tell(self, self.book, "Your journal has moved",
                         f"It's now kept in:\n{show(folder)}\n\nTo use it on another PC, install My Journal there, "
-                        "then choose this same folder in Settings and type your password." +
+                        f"then choose this same folder in Settings and type {self.secret('your password')}." +
                         (f"\n\nThe copy in {show(old)} is left where it was." if old else ""))
 
     def keep_here(self):
@@ -10097,7 +10475,7 @@ class App:
                                if st.offline or st.unreadable else ""),
                               yes="Keep it here", no="Cancel"):
             return
-        self.remember_journal_pw(st.place.salt, st.place.key)      # the folder's password stays your journal's
+        self.remember_journal_pw(st.place.salt, st.place.key, st.place.pin)    # the folder's password stays your journal's
         st.place.clear()
         st.base_rev, st.dirty, st.offline, st.unreadable, st.stamp = None, False, False, False, None
         self.place_timer.stop()
@@ -10171,9 +10549,10 @@ class App:
             when = f"{made:%B} {made.day}, {made.year} at {made:%H:%M}"
         except ValueError:
             when = "an unknown date"
+        what = "PIN" if info.get("pin") else "password"      # (what a PC had written, put aside, can have your PIN)
         if not PasswordBox.get(self, self.book, "Import a backup",
-                               f"This backup was made on {when}. Type its password to open it.",
-                               ["password"], check, yes="Open"):
+                               f"This backup was made on {when}. Type its {what} to open it.",
+                               [what], check, yes="Open"):
             return
         data = got["data"]
         pages, todos, notes = len(data.get("journal", {})), len(data.get("todos", [])), len(data.get("notes", []))
@@ -10262,8 +10641,9 @@ class App:
         return False
 
     def vault_setup(self):
-        pw = self.ask_journal_pw("Set up Passwords", "Your saved logins are locked with your journal's password, "
-                                 "and open whenever your journal does.", "Set up")
+        pw = self.ask_journal_pw("Set up Passwords", f"Your saved logins are locked with {self.secret()}, and open whenever "
+                                 "your journal does." if self.journal_pw() else "Your saved logins are locked with your "
+                                 "journal, and open whenever it does.", "Set up")
         if not pw:
             return
         key, salt = Vault.new_key(pw)              # its own salt: the key only comes from typing the password
@@ -10280,12 +10660,12 @@ class App:
         raw = base64.b64decode(self.store.vault)
         got = {}
 
-        def check(v):
+        def check(pw):
             has_pw = self.journal_pw() is not None
-            if has_pw and not self.is_journal_pw(v[0]):
-                return "That isn't your journal's password."
+            if has_pw and not self.is_journal_pw(pw):
+                return False
             try:
-                key = Vault.key_for(raw, v[0])
+                key = Vault.key_for(raw, pw)
                 got["entries"], got["key"] = Vault.open_with_key(raw, key), key
             except BadPassword:
                 if not has_pw:
@@ -10293,10 +10673,9 @@ class App:
                 got["older"] = True        # locked with a password of their own, by an earlier version
             except (ValueError, KeyError, TypeError, zlib.error):
                 return "Your saved passwords are damaged."
-            got["pw"] = v[0]
-        if not PasswordBox.get(self, self.book, "Open your passwords",
-                               (why + " " if why else "") + "Type your journal's password to open them.",
-                               ["your journal's password"], check, yes="Open"):
+            got["pw"] = pw
+        if self.ask_secret(self.book, "Open your passwords", (why + " " if why else "") + "Type {it} to open them.", check,
+                           yes="Open") is None:
             return
         if got.get("older"):
             def check_old(v):
@@ -10308,7 +10687,7 @@ class App:
                     return "Your saved passwords are damaged."
             if not PasswordBox.get(self, self.book, "One more time",
                                    "Your logins are still locked with the separate password you chose for Passwords. "
-                                   "Type that one once, and from now on they'll open with your journal's password.",
+                                   f"Type that one once, and from now on they'll open with {self.secret()}.",
                                    ["the Passwords password"], check_old, yes="Open"):
                 return
             got["key"], salt = Vault.new_key(got["pw"])
@@ -10319,7 +10698,7 @@ class App:
             self.vault = {"key": got["key"], "salt": base64.b64decode(head["salt"]), "entries": got["entries"]}
             if self.journal_pw() is None:              # set up before the journal had a password: now it has
                 key, salt = Vault.new_key(got["pw"])
-                self.remember_journal_pw(salt, key)
+                self.remember_journal_pw(salt, key, is_pin(got["pw"]))
                 self.schedule_save()
             self.keep_vault_key(got["key"])              # from now on they open with the journal
             sites = sorted({Autofill.tag(Autofill.base(h)) for e in got["entries"] for h in Autofill.login_hosts(e)})
@@ -10674,7 +11053,7 @@ class App:
         if self.book_locked or self.asking or QApplication.activeModalWidget():
             return
         if not self.journal_pw() and not self.ask_journal_pw(
-                "Lock your journal?", "It'll ask for your journal's password before it opens again.", "Lock"):
+                "Lock your journal?", "It'll ask for your password or PIN before it opens again.", "Lock"):
             return
         if not self.login_leave_ok():                # changes to a login: saved, dropped, or not locking yet
             return
@@ -10719,15 +11098,14 @@ class App:
                 return
             self.asking = True
             try:
-                ok = PasswordBox.get(self, None, "Open your journal", "Type your password to open it.", ["password"],
-                                     lambda v: None if self.is_journal_pw(v[0]) else
-                                     "That password doesn't open your journal.", yes="Open")
+                typed = self.ask_secret(None, "Open your journal", "Type {it} to open it.", self.is_journal_pw_or_not,
+                                        yes="Open", who="your password")
             finally:
                 self.asking = False
-            if not ok:
+            if typed is None:
                 return
             self.book_locked = False
-            self.vault_open(ok[0])                   # and Passwords with it
+            self.vault_open(typed)                   # and Passwords with it
         was_hidden = not self.book.isVisible()
         self.book.showNormal()
         self.book.raise_()
@@ -11142,6 +11520,7 @@ class App:
             reply = {"error": "failed"}
         try:
             reply["theme"] = self.autofill_theme()
+            reply["pin"] = self.pin                  # (so it asks for "your PIN", not "your password")
         except Exception:
             pass
         try:
@@ -11171,12 +11550,9 @@ class App:
             if self.journal_pw():
                 self.autofill_busy = True
                 try:
-                    ok = PasswordBox.get(self, self.book, "Stop asking before every fill?",
+                    ok = self.ask_secret(self.book, "Stop asking before every fill?",
                                          "Logins will be filled in without asking while Passwords is unlocked. "
-                                         "Type your journal's password to turn this off.",
-                                         ["your journal's password"],
-                                         lambda v: None if self.is_journal_pw(v[0]) else "That isn't your journal's password.",
-                                         yes="Turn off")
+                                         "Type {it} to turn this off.", self.is_journal_pw_or_not, yes="Turn off")
                 finally:
                     self.autofill_busy = False
                 if not ok:
@@ -11206,10 +11582,7 @@ class App:
                 title, text, yes = "Copy this password?", f"My Journal will copy your password for {site}{who}.", "Copy it"
             else:
                 title, text, yes = "Fill in your login?", f"My Journal will fill in your login for {site}{who}.", "Fill it in"
-            ok = PasswordBox.get(self, self.book, title, text + " Type your journal's password.",
-                                 ["your journal's password"],
-                                 lambda v: None if self.is_journal_pw(v[0]) else "That isn't your journal's password.",
-                                 yes=yes)
+            ok = self.ask_secret(self.book, title, text + " Type {it}.", self.is_journal_pw_or_not, yes=yes)
         finally:
             self.autofill_busy = False
         if ok and first_step:
@@ -11257,10 +11630,12 @@ class App:
         return True
 
     def autofill_open_with(self, password):
-        """Your journal's password, typed in the extension's menu: right? Then Passwords open too, if locked.
-        None if the logins are still on a separate password from an earlier version (open them in the app)."""
-        if not self.is_journal_pw(password):
-            return False
+        """Your journal's password (or PIN), typed in the extension's menu: right? Then Passwords open too, if locked.
+        None if the logins are still on a separate password from an earlier version (open them in the app). Too many
+        wrong PINs: how long there is to wait, in words."""
+        why = self.is_it(password)
+        if why is not None:
+            return why if why is False else WrongPins.says(why) if isinstance(why, int) else False
         if self.vault is None:
             raw = base64.b64decode(self.store.vault)
             try:
@@ -11315,6 +11690,8 @@ class App:
             opened = self.autofill_open_with(password)
             if opened is None:
                 return {"error": "older"}
+            if isinstance(opened, str):
+                return {"need_password": True, "wrong": True, "wait": opened}
             if not opened:
                 return {"need_password": True, "wrong": True}
             token = secrets.token_urlsafe(32)        # the browser keeps this in memory until it closes

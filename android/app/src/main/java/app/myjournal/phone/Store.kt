@@ -18,7 +18,8 @@ import javax.crypto.spec.GCMParameterSpec
  *  gone.json   logins deleted here, not yet heard of by your PC
  *  key.bin     the key your journal's password makes, wrapped by a keystore key that needs your
  *              fingerprint or screen lock (so the phone opens them without the password each time)
- *  state.json  when it last synced, and what's waiting */
+ *  state.json  when it last synced, and what's waiting
+ *  tries.json  wrong passwords or PINs in a row, and when the next can be tried */
 class Store(private val ctx: Context) {
     private val dir: File get() = ctx.filesDir
 
@@ -66,7 +67,7 @@ class Store(private val ctx: Context) {
 
     /** Unpaired: forget the PC, the logins and their key (this phone keeps nothing). */
     @Synchronized fun forgetAll() {
-        for (n in listOf("link.json", "vault.bin", "gone.json", "key.bin", "state.json", "pending.bin")) File(dir, n).delete()
+        for (n in listOf("link.json", "vault.bin", "gone.json", "key.bin", "state.json", "pending.bin", "tries.json")) File(dir, n).delete()
         Keys.drop(Keys.LINK); Keys.drop(Keys.VAULT)
     }
 
@@ -88,6 +89,10 @@ class Store(private val ctx: Context) {
     @Synchronized fun setState(change: (JSONObject) -> Unit) {
         val s = state(); change(s); write("state.json", s.toString().toByteArray())
     }
+
+    /** Wrong passwords or PINs typed here, one after another (see Tries). */
+    @Synchronized fun tries(): JSONObject? = json("tries.json")
+    @Synchronized fun setTries(t: JSONObject?) { if (t == null) File(dir, "tries.json").delete() else write("tries.json", t.toString().toByteArray()) }
 
     /** Changes made here since your PC last heard from this phone. */
     var dirty: Boolean

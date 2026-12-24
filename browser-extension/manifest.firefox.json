@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "My Journal autofill",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Offers to fill in the logins you keep in the My Journal app.",
   "browser_specific_settings": {
     "gecko": {

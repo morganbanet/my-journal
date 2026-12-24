@@ -90,7 +90,7 @@ The script version keeps its journal in `data\journal.dat`, and the installed ap
 The release also has a `.deb` package, `my-journal_<version>_amd64.deb`, for Ubuntu 24.04 or newer, and others as new: Debian 13, Linux Mint 22, Pop!_OS 24.04 and so on. Install it by double-clicking it, or from a terminal:
 
 ```
-sudo apt install ./my-journal_1.3.10_amd64.deb
+sudo apt install ./my-journal_1.3.11_amd64.deb
 ```
 
 - My Journal then shows in your apps menu. It installs to `/opt/my-journal` (and `my-journal` runs it from a terminal). Remove it with `sudo apt remove my-journal`, which **leaves your journal in place**.
@@ -161,9 +161,9 @@ On the Sticky Notes pages, click a coloured pad to stick a new note on your desk
 
 The **Passwords** tab keeps your logins: title, username, password, website, group and notes.
 
-- **The first time**, choose **set up Passwords** and type your journal's password (see **Your journal's password** below). If your journal hasn't got one yet, you choose it here.
+- **The first time**, choose **set up Passwords** and type your journal's password (see **Your journal's password or PIN** below). If your journal hasn't got one yet, you choose it here.
 - **One password for everything:** Passwords open whenever your journal does, with no second password. If My Journal asks for your password when it starts, or when you open the book after it's locked, typing it opens Passwords too. On a PC that opens your journal without asking, Passwords open without asking as well (after typing the password there once, the first time on that PC).
-- **Locking:** **lock** (with the padlock, at the top right of the Passwords page) locks your whole journal there and then, Passwords too. So do **Ctrl+L** and **Lock journal** in the tray menu. Passwords also lock when your journal locks by itself: when it's closed, minimized or left idle, as you've chosen (see **Locking it with your password** below), and when you quit. They stay locked inside the journal's own encryption either way.
+- **Locking:** **lock** (with the padlock, at the top right of the Passwords page) locks your whole journal there and then, Passwords too. So do **Ctrl+L** and **Lock journal** in the tray menu. Passwords also lock when your journal locks by itself: when it's closed, minimized or left idle, as you've chosen (see **Locking it** below), and when you quit. They stay locked inside the journal's own encryption either way.
 - **+ add a login** starts a new one with a strong password already filled in. It's added to the list when you save it (**don't add it** drops it). **search** filters by title, username, website or group.
 - **Saving changes:** what you change on a login isn't kept straight away. The page says **changes not saved yet**, and **save changes** (or **Enter** in a line, or **Ctrl+S**) keeps them; **undo changes** puts it back as it was. Choosing another login, or another tab, with changes not saved asks whether to **Save** them, **Don't save**, or **Cancel** and stay. Changes not saved are dropped when Passwords lock.
 - **Groups:** type a group into a login's **group** line (for example *Work*, *Shopping* or *Money*). Once any login has a group, the list shows each group under its own heading, with how many logins are in it and its logins set in under it, and logins without one go under **no group** at the end. As you type a group, the groups you already have come up to pick from. Capitals and spaces don't matter: *Work* and *work* are the same group. Click a heading to fold its logins away, or click it again to open them. Searching opens every group, and folded groups open again when Passwords locks. Clear a login's group line to take it out of its group.
@@ -208,7 +208,7 @@ The **My Journal** app for Android keeps a copy of your logins on your phone, ke
 
 **Installing it:** in My Journal on your PC, open **Settings**, turn to the **This Journal** page and click **get the phone app** (under **Your phone**). Scan the QR code that comes up with your phone's camera: it downloads `my-journal-phone.apk` from the [latest release](https://github.com/morganbanet/my-journal/releases/latest) (you can also download it there yourself). Open the download to install it; Android asks you to allow installing apps from your browser the first time. It needs Android 11 or later. The app isn't in the Play Store.
 
-**Pairing it with your PC:** in My Journal on your PC, open **Settings**, turn to the **This Journal** page and click **pair a phone** (under **Your phone**). A QR code comes up. In the app, tap **Pair with your PC** and scan it. Your phone needs to be on the same Wi-Fi as your PC. The first time, **Windows asks whether My Journal may use the network**: choose **Allow** (private networks are enough), or the phone can't reach it. Then type your journal's password on the phone, once. After that your fingerprint or screen lock opens your logins there.
+**Pairing it with your PC:** in My Journal on your PC, open **Settings**, turn to the **This Journal** page and click **pair a phone** (under **Your phone**). A QR code comes up. In the app, tap **Pair with your PC** and scan it. Your phone needs to be on the same Wi-Fi as your PC. The first time, **Windows asks whether My Journal may use the network**: choose **Allow** (private networks are enough), or the phone can't reach it. Then type your journal's password (or PIN) on the phone, once. After that your fingerprint or screen lock opens your logins there.
 
 - **Keeping in step:** whenever your phone is on the same Wi-Fi as your PC and My Journal is running there (in the tray is fine), the two swap changes: when you open the app, after you change something in it, and every few hours in the background. A login changed on both sides before they caught up is put together field by field: change the password on your phone and the notes on your PC, and it keeps both. Only a field changed on both sides keeps whichever change was made last. A login deleted on either side is deleted on both. Away from home, the phone keeps its copy, and anything you change there goes to your PC next time you're home. The bottom of the app's list says when it was last **in step**: tap it to sync now.
 - **On the phone**, the list is in the same order as on your PC: each group under its heading (tap it to fold it away), logins without one last under **no group**, with **search**, **+ add a login** and **make a strong password** (the password maker, as on your PC: a password or passphrase with the same choices, kept for next time) at the top. Tap a login for its page, laid out as in the book: **title**, **username** (**copy**), **password** (**show**, **copy**, **make a strong one**: a new one in its place, asking first if there's one there, kept only when you save), **website** (**open**), **group** and **notes**. Change anything there and **save changes** keeps it, here and on your PC (**undo changes** puts it back; leaving with changes not saved asks first). **delete this login** deletes it on both. A new login starts with a strong password, like on your PC. Passwords copied are cleared from the clipboard after 30 seconds.
@@ -243,7 +243,7 @@ My Journal lives in the system tray (by the clock) and keeps running when you cl
 - **Start with Windows**: on by default. The journal starts when you sign in to Windows and waits in the system tray, with your sticky notes on the desktop. Turn it off to stop that.
 - **Volume**: the typing sounds and the page turn sound each have their own slider, next to their switch. You hear a key or a page as you slide it. A sound's slider fades while that sound is off, and you can still set it then. The sticky-note and shopping-list sounds follow the page turn's volume (the shopping list's is off when the page turn sound is).
 
-The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Under **Lock it with your password when…** you choose when it locks itself (see **Locking it with your password** below). Its **Backups** section has **export a backup** and **import a backup** (see below), and **Your phone** has **get the phone app** and **pair a phone** (see **Your phone (Android)** above).
+The page opposite Settings shows a few numbers about your journal, and **Where it's kept**, with links to keep it in a folder you choose (see below). Under **Lock it when…** you choose when it locks itself (see **Locking it** below), and whether a password or a PIN opens it. Its **Backups** section has **export a backup** and **import a backup** (see below), and **Your phone** has **get the phone app** and **pair a phone** (see **Your phone (Android)** above).
 
 ## Your data
 
@@ -258,20 +258,23 @@ If you used an older version, your old unencrypted `data/journal.json` is encryp
 
 Because the file is tied to your Windows account, copying `journal.dat` to another PC won't work, and neither will opening it after Windows is reinstalled. To use your journal on more than one PC, keep it in a folder you choose (below), or use a backup.
 
-### Your journal's password
+### Your journal's password or PIN
 
-Your journal has one password, used for everything that asks for one: **locking the book**, keeping it in a folder you choose, and **Passwords**. You choose it the first time any of them needs it, and after that they all ask for the same one. It can't be recovered if you forget it.
+Your journal opens with **a password** or **a 4-digit PIN**, whichever you'd rather. It's one or the other, and it's used for everything that asks: **locking the book**, keeping it in a folder you choose, and **Passwords**. Choose it in **Settings**, on the This Journal page, next to **and open it with**, or the first time something needs it. It can't be recovered if you forget it. (Wherever else this page says *your journal's password*, it means your PIN if you've chosen that instead.)
 
-**To change it,** choose **change your journal's password** in Settings (it shows once your journal has a password). Type the current one and the new one twice. Everything that uses it switches to the new one: the journal on this PC, the copy in your folder, and Passwords.
+**To swap one for the other,** click the one you'd like next to **and open it with**. **To change it,** choose **change your journal's password**, or **change your PIN**, just below. Type the one you have now, then the new one twice. Everything that uses it switches to the new one: the journal on this PC, the copy in your folder, and Passwords.
+
+- **A PIN** opens your journal as soon as the fourth digit's in. After 5 wrong ones in a row, each one more has to be waited for: half a minute at first, and up to a quarter of an hour. Starting My Journal again doesn't get round it.
+- **How safe is a PIN?** Four digits are much easier to guess than a password. On this PC, a journal that asks for a PIN when it starts is locked to your Windows account as well, so a copy of its file is no use without that. But a journal in a folder is locked with the PIN alone, and anyone who got hold of that file could work the PIN out in under an hour. If you keep your journal in a folder, a password is much safer.
 
 - If your journal is in a folder, the drive has to be plugged in to change it.
 - **On your other PCs**, the next time they look at the folder, the book closes up to a **Waiting for your password** page (with a padlock) in place of the journal, to-dos, sticky notes and passwords, so it never looks empty and nothing gets written into a copy that's out of date. Click **type the password** there (or in Settings, which still opens) and everything comes back. Settings also has **keep it on this PC only**, to use that PC's own copy instead. A PC set to ask for the password at start-up takes the new password there. The same happens if you install My Journal on a PC that ran an older copy with a different password.
 
-### Locking it with your password
+### Locking it
 
 **To lock it now,** press **Ctrl+L**, choose **Lock journal** in the tray menu, or click **lock** at the top of the Passwords page. The book goes to the tray, locked, and opens again with your journal's password (Passwords too). If your journal hasn't got a password yet, you choose one first.
 
-In **Settings**, on the This Journal page, under **Lock it with your password when…**, choose any of these, all of them, or none:
+In **Settings**, on the This Journal page, under **Lock it when…**, choose any of these, all of them, or none:
 
 - **My Journal starts**
 - **the book's minimized**
@@ -280,7 +283,7 @@ In **Settings**, on the This Journal page, under **Lock it with your password wh
 
 **My Journal starts:** from then on, My Journal asks for the password every time it starts, including when it starts with Windows. **Quit** on that box closes the app.
 
-- **For a journal kept on this PC:** you type your journal's password (or choose one, if it hasn't got one yet). The journal file is then locked with it instead of your Windows account, so not even your own Windows sign-in opens it without the password. **It can't be recovered:** if you forget it, the journal can't be opened.
+- **For a journal kept on this PC:** you type your journal's password (or choose one, if it hasn't got one yet). The journal file is then locked with it instead of your Windows account, so not even your own Windows sign-in opens it without the password. (With a PIN, it's locked with both.) **It can't be recovered:** if you forget it, the journal can't be opened.
 - **For a journal kept in a folder:** you type the journal's own password to turn it on, and this PC stops remembering it. Other PCs aren't affected, and each one has its own setting.
 - **To turn it off,** type the password again. The journal then goes back to being locked to your Windows account, and opens without asking.
 

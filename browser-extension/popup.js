@@ -6,12 +6,15 @@ const root = document.getElementById("root");
 let theme = null;
 let logins = [];
 let askEachFill = false;
+let usesPin = false;                           // the journal opens with a 4-digit PIN, not a password
+const secret = () => (usesPin ? "PIN" : "journal's password");
 let search = "";
 const storage = (globalThis.browser || chrome).storage.local;   // (Firefox: `browser`)
 
 const send = (msg) => new Promise((resolve) => {
   chrome.runtime.sendMessage(msg, (r) => {
     r = chrome.runtime.lastError ? { error: "no-app" } : r || {};
+    if (typeof r.pin === "boolean") usesPin = r.pin;
     if (r.theme && JSON.stringify(r.theme) !== JSON.stringify(theme)) {
       theme = r.theme;
       dress();
@@ -60,7 +63,7 @@ function settingSwitch() {
   const foot = el("div", "foot");
   const sw = button(`switch${askEachFill ? " on" : ""}`, "", async () => {
     if (askEachFill) {
-      say("Type your journal's password in My Journal to turn this off.");
+      say(`Type your ${secret()} in My Journal to turn this off.`);
       const r = await send({ type: "set-ask", on: false });
       askEachFill = !!r.ask;
     } else {
@@ -70,7 +73,7 @@ function settingSwitch() {
     }
     sw.classList.toggle("on", askEachFill);
   });
-  sw.append(el("span", "knob"), el("span", null, "Ask for my journal's password before every fill"));
+  sw.append(el("span", "knob"), el("span", null, `Ask for my ${secret()} before every fill`));
   foot.append(sw, el("div", "small", "Copying a password from here asks too."));
   return foot;
 }
@@ -88,14 +91,14 @@ function showList() {
     const acts = el("div", "acts");
     if (l.fits) {
       acts.append(button("link", "fill", async () => {
-        say(askEachFill ? "Type your journal's password in My Journal…" : "Filling in…");
+        say(askEachFill ? `Type your ${secret()} in My Journal…` : "Filling in…");
         const r = await send({ type: "fill-tab", id: l.id });
         if (r && r.ok) window.close();
         else say(r && r.error === "no-form" ? "There's no sign-in form on this page." : "");
       }));
     }
     acts.append(button("link", "copy password", async () => {
-      say(askEachFill ? "Type your journal's password in My Journal…" : "");
+      say(askEachFill ? `Type your ${secret()} in My Journal…` : "");
       const r = await send({ type: "copy", id: l.id, what: "password" });
       say(r.copied ? "Password copied. It's cleared from the clipboard in 30 seconds." : "");
     }));
@@ -124,12 +127,17 @@ function padlock(small = false) {
   return svg;
 }
 
-// Locked, every time the menu opens: nothing about your logins shows until your journal's password is typed.
+// Locked, every time the menu opens: nothing about your logins shows until your journal's password (or PIN) is typed.
 function locked(error = "") {
   const form = el("form", "unlock");
   const field = el("input", "search");
   field.type = "password";
-  field.placeholder = "your journal's password";
+  field.placeholder = `your ${secret()}`;
+  if (usesPin) {                              // four digits: they're checked as soon as the last one's in
+    field.maxLength = 4;
+    field.inputMode = "numeric";
+    field.addEventListener("input", () => { if (/^[0-9]{4}$/.test(field.value)) form.requestSubmit(); });
+  }
   field.autocomplete = "off";
   const err = el("div", "status err", error);
   const row = el("div", "row");
@@ -147,14 +155,14 @@ function locked(error = "") {
     const r = await send({ type: "list", password: pw });
     go.disabled = false;
     if (r.need_password) {
-      err.textContent = r.wrong ? "That isn't your journal's password." : "";
+      err.textContent = r.wait || (r.wrong ? `That isn't your ${secret()}.` : "");
       field.focus();
     } else {
       render(r);
     }
   });
   const lockRow = el("div", "lockrow");
-  lockRow.append(padlock(), el("div", "text", "Your logins are locked. Type your journal's password to see them."));
+  lockRow.append(padlock(), el("div", "text", `Your logins are locked. Type your ${secret()} to see them.`));
   page("Your logins", lockRow, form, makerLink());
   field.focus();
 }
@@ -349,7 +357,7 @@ function render(r) {
     search = "";
     locked();
   });
-  lock.title = "Lock: type your journal's password to see your logins again";
+  lock.title = `Lock: type your ${secret()} to see your logins again`;
   lock.append(padlock(true), el("span", null, "lock"));
   page("Your logins", lock, box, list, status, makerLink(), settingSwitch(),
        el("div", "small note", "Unlocked until you close the browser, or lock it."));
