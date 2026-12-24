@@ -1,9 +1,0 @@
-# local paths and the signing key: never in the repository
-local.properties
-signing.properties
-*.jks
-*.keystore
-.gradle/
-build/
-app/build/
-.kotlin/

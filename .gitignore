@@ -1,4 +1,4 @@
-# your journal, logins and settings: never in the repository
+# your journal and settings: never in the repository
 data/
 *.dat
 
@@ -10,5 +10,5 @@ __pycache__/
 *.pyc
 *.spec
 
-# private keys, if you ever make your own extension key
+# private keys: never in the repository
 *.pem

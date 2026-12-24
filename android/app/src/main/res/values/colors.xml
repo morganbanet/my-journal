@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="icon_back">#f3e8cb</color>
-    <!-- the logins offered on websites: the journal's paper and ink (matte black when the phone is dark) -->
-    <color name="fill_paper">#fbf6e9</color>
-    <color name="fill_ink">#25306a</color>
-    <color name="fill_pencil">#8c8270</color>
-</resources>

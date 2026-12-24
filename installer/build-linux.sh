@@ -16,17 +16,12 @@ mkdir -p "$build/art"
 # 1. the icon, as PNGs
 python3 "$here/make_art.py" "$build/art" --png -platform offscreen
 
-# 2. the app, with Python packed in (and the sounds and fonts), then the autofill helper beside it
+# 2. the app, with Python packed in (and the sounds and fonts)
 python3 -m PyInstaller "$root/journal.pyw" \
     --name my-journal --windowed --noconfirm --clean \
-    --add-data "$root/sounds:sounds" --add-data "$root/fonts:fonts" --add-data "$root/words:words" \
+    --add-data "$root/sounds:sounds" --add-data "$root/fonts:fonts" \
     --distpath "$build/dist" --workpath "$build/work" --specpath "$build" \
     --exclude-module tkinter --exclude-module unittest
-python3 -m PyInstaller "$root/autofill_host.py" \
-    --name my-journal-autofill --onefile --console --noconfirm \
-    --distpath "$build/dist/my-journal" --workpath "$build/work-autofill" --specpath "$build" \
-    --exclude-module tkinter --exclude-module unittest
-cp -r "$root/browser-extension" "$build/dist/my-journal/browser-extension"
 
 # PyInstaller also packs the build machine's own system libraries (GLib, GTK, X11, keyboard, fonts, OpenSSL...).
 # Loaded beside a newer Linux's copies of the same libraries, they crash the app, so take them out and
@@ -60,7 +55,7 @@ Exec=/opt/my-journal/my-journal
 Icon=my-journal
 Terminal=false
 Categories=Office;Utility;
-Keywords=diary;journal;notes;todo;passwords;
+Keywords=diary;journal;notes;todo;shopping;
 StartupWMClass=my-journal
 DESKTOP
 cat > "$pkg/usr/share/doc/my-journal/copyright" <<COPYRIGHT
@@ -88,10 +83,10 @@ Maintainer: My Journal <noreply@users.noreply.github.com>
 Homepage: https://github.com/morganbanet/my-journal
 Description: A journal for your desktop, shaped like a leather-bound book
  Write straight onto the ruled pages of a book that sits open on your desktop,
- with a to-do list, a shopping list, sticky notes and a password book. Your
- journal is kept encrypted, and can be kept in sync through a folder you choose.
+ with a to-do list, a shopping list and sticky notes. Your journal is kept
+ encrypted, and can be kept in sync through a folder you choose.
 CONTROL
-chmod 755 "$pkg/DEBIAN" "$pkg/opt/my-journal/my-journal" "$pkg/opt/my-journal/my-journal-autofill"
+chmod 755 "$pkg/DEBIAN" "$pkg/opt/my-journal/my-journal"
 mkdir -p "$here/Output"
 out="$here/Output/my-journal_${version}_amd64.deb"
 dpkg-deb --build --root-owner-group "$pkg" "$out" >/dev/null

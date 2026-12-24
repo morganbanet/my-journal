@@ -1,7 +1,7 @@
 ; Inno Setup script for My Journal, styled like the journal's Classic theme.
 ; Build it with build.ps1, which makes the files it needs first.
 #ifndef AppVersion
-  #define AppVersion "1.3.11"
+  #define AppVersion "1.4.0"
 #endif
 #define AppExe "my-journal.exe"
 
@@ -51,6 +51,10 @@ Type: files; Name: "{app}\My Journal.exe"
 Type: files; Name: "{app}\deer-journal.exe"
 Type: files; Name: "{autoprograms}\Deer Journal.lnk"
 Type: files; Name: "{autodesktop}\Deer Journal.lnk"
+; ...and from when My Journal kept logins too (until 1.3.11)
+Type: files; Name: "{app}\my-journal-autofill.exe"
+Type: filesandordirs; Name: "{app}\browser-extension"
+Type: filesandordirs; Name: "{app}\_internal\words"
 
 [Files]
 Source: "build\dist\my-journal\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -66,7 +70,7 @@ Filename: "{app}\{#AppExe}"; Description: "Open My Journal now"; Flags: nowait p
 ; the app adds itself here for "Start with Windows"; uninstalling takes it out again
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "MyJournal"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "DeerJournal"; Flags: uninsdeletevalue dontcreatekey
-; the app tells the browsers where its autofill helper is; uninstalling takes that out again
+; earlier versions told the browsers where an autofill helper was; the app takes that out, and so does uninstalling
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Chromium\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.myjournal.autofill"; Flags: uninsdeletekey dontcreatekey

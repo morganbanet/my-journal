@@ -19,24 +19,13 @@ if ($LASTEXITCODE) { throw "Drawing the icon failed" }
 #    (the typing and page sounds too, if there's a sounds folder: the app is silent without one)
 $sounds = @()
 if (Test-Path (Join-Path $root "sounds")) { $sounds = @("--add-data", "$(Join-Path $root 'sounds');sounds") }
-$words = @("--add-data", "$(Join-Path $root 'words');words")
 python -m PyInstaller (Join-Path $root "journal.pyw") `
     --name "my-journal" --windowed --noconfirm --clean `
     --icon (Join-Path $build "icon.ico") `
-    $sounds $words `
+    $sounds `
     --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work") --specpath $build `
     --exclude-module tkinter --exclude-module unittest
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
-
-# 2b. the autofill helper the browser starts (a small console program, Python's standard library only),
-#     and the browser extension, both next to the app
-python -m PyInstaller (Join-Path $root "autofill_host.py") `
-    --name "my-journal-autofill" --onefile --console --noconfirm `
-    --icon (Join-Path $build "icon.ico") `
-    --distpath (Join-Path $build "dist\my-journal") --workpath (Join-Path $build "work-autofill") --specpath $build `
-    --exclude-module tkinter --exclude-module unittest
-if ($LASTEXITCODE) { throw "PyInstaller failed on the autofill helper" }
-Copy-Item -Recurse -Force (Join-Path $root "browser-extension") (Join-Path $build "dist\my-journal\browser-extension")
 
 # 3. the setup wizard
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

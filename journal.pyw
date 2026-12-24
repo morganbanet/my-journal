@@ -8,8 +8,8 @@ Needs PySide6:   python -m pip install PySide6   (on Linux, also: python -m pip 
 Run it by double-clicking this file, or from a terminal:  python journal.pyw
 Everything is saved automatically to data/journal.json next to this file.
 """
+import csv
 import datetime as dt
-import itertools
 import json
 import re
 import math
@@ -29,27 +29,23 @@ import ctypes
 import gc
 import threading
 
-from PySide6.QtCore import QProcess, QStandardPaths, QMimeData, QByteArray, Qt, QObject, QEvent, Signal, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QAbstractAnimation, QCoreApplication, QEasingCurve, QLocale, QTime
-from PySide6.QtGui import (QDesktopServices, QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
+from PySide6.QtCore import QStandardPaths, Qt, QObject, QEvent, Signal, QUrl, QPoint, QPointF, QRect, QRectF, QTimer, QAbstractAnimation, QCoreApplication, QEasingCurve, QLocale, QTime
+from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPen, QFont, QFontMetricsF, QFontDatabase,
                            QLinearGradient, QRadialGradient, QPixmap, QImage, QTransform, QPolygonF, QBrush,
                            QTextBlockFormat, QTextCursor, QTextDocument, QShortcut, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
-                           QGuiApplication, QPalette, QIcon, QCursor, QTextLayout, QTextOption, QMouseEvent)
-from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QCompleter, QPlainTextEdit, QMenu, QToolTip,
+                           QGuiApplication, QPalette, QIcon, QCursor, QMouseEvent)
+from PySide6.QtWidgets import (QApplication, QWidget, QTextEdit, QLineEdit, QPlainTextEdit, QMenu, QToolTip,
                                QSizeGrip, QFrame, QSystemTrayIcon, QDialog, QFileDialog, QGraphicsView, QGraphicsScene, QGraphicsItem)
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except ImportError:          # only used to keep to one copy of the app running
     QLocalServer = QLocalSocket = None
-try:                         # your phone, over the home Wi-Fi
-    from PySide6.QtNetwork import QTcpServer, QUdpSocket, QHostAddress, QNetworkInterface, QAbstractSocket
-except ImportError:
-    QTcpServer = None
 try:
     from PySide6.QtMultimedia import QSoundEffect
 except ImportError:          # typing sounds are optional
     QSoundEffect = None
 
-APP_VERSION = "1.3.11"
+APP_VERSION = "1.4.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -92,11 +88,6 @@ def pc_name():
     return socket.gethostname().split(".")[0]
 
 
-def open_folder(folder):
-    if IS_WIN:
-        os.startfile(folder)
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 # before it was encrypted, the journal was kept as plain JSON here; it's locked up and removed on first save
 LEGACY_PATH = None if (os.environ.get("JOURNAL_DATA") or FROZEN) else os.path.join(APP_DIR, "data", "journal.json")
 
@@ -109,7 +100,7 @@ THEMES = {
         paper="#fbf6e9", paper_light="#fffcf4", paper_shade="#d6c9ad", aged="#d2c4a5",
         page_line="#c9bb9a", rule="#cbd8e6", margin="#eab0ab", ink="#25306a", pencil="#8c8270",
         faint="#c4b9a3", red="#a8323a", ribbon="#9b1d2a", select="#f6e2a6",
-        tabs=("#6f8fb0", "#7d9f72", "#d3a03f", "#b0736c", "#9a7f9e"), torn=False, texture=0.25),
+        tabs=("#6f8fb0", "#7d9f72", "#d3a03f", "#9a7f9e"), torn=False, texture=0.25),
     "rustic": dict(
         name="Rustic", blurb="worn leather, torn parchment",
         leather="#4a2b1c", leather_dark="#2f1b11", leather_light="#6b4431", edge="#1d0f09",
@@ -117,7 +108,7 @@ THEMES = {
         paper="#f3e8cb", paper_light="#f8f0dc", paper_shade="#c9b287", aged="#b08a50",
         page_line="#a98a5a", rule="#d5c19a", margin="#c98f7a", ink="#2e1f12", pencil="#85704f",
         faint="#b9a37d", red="#8c2d1f", ribbon="#7a2420", select="#e6d29a",
-        tabs=("#7a3426", "#56603a", "#9c6f2a", "#5e3f52", "#4a5a5e"), torn=True, texture=0.6),
+        tabs=("#7a3426", "#56603a", "#9c6f2a", "#4a5a5e"), torn=True, texture=0.6),
     "cafe": dict(
         name="Café", blurb="kraft cover, washi tape, tea-tag bookmark",
         style="cafe",
@@ -126,11 +117,10 @@ THEMES = {
         paper="#fbf4e6", paper_light="#fffaf1", paper_shade="#dcc7a8", aged="#cdb08a",
         page_line="#c9ae8a", rule="#e0cdb2", margin="#cf8f78", ink="#3b2a22", pencil="#8d7462",
         faint="#c7b29b", red="#b4553f", ribbon="#7f9c76", select="#f1dfc4",
-        tabs=("#d08c6e", "#8ea77f", "#dcab55", "#ad8fb3", "#8fa3bf"), torn=False, texture=0.0),
+        tabs=("#d08c6e", "#8ea77f", "#dcab55", "#8fa3bf"), torn=False, texture=0.0),
 }
 
-SECTIONS = [("journal", "Journal"), ("todo", "To-Do"), ("notes", "Sticky Notes"), ("passwords", "Passwords"),
-            ("settings", "Settings")]
+SECTIONS = [("journal", "Journal"), ("todo", "To-Do"), ("notes", "Sticky Notes"), ("settings", "Settings")]
 
 NOTE_SIZE = (290, 263)                # the default size of a new sticky note
 OLD_NOTE_SIZES = ((250, 230), (310, 320))
@@ -144,607 +134,35 @@ NOTE_COLORS = {
     "Peach": "#f0cfa4",
 }
 
-class Autofill:
-    """Filling logins in the browser: the My Journal autofill extension talks to a small helper program
-    (autofill_host.py, my-journal-autofill.exe when installed), which talks to this app over a local pipe."""
-    HOST = "com.myjournal.autofill"
-    EXTENSION_ID = "pafdhmmohmjpkfbmonfjoakjpefjopdo"      # fixed by the "key" in the extension's manifest
-    FIREFOX_ID = "autofill@my-journal.app"                 # its id in Firefox (manifest.firefox.json)
-    FIREFOX_REG_KEY = r"Software\Mozilla\NativeMessagingHosts"
-    XPI = "my-journal-autofill-firefox.xpi"
-    # the browsers it can be added to: (key, name, its extensions page, its programs on Windows / Linux)
-    BROWSERS = [("chrome", "Chrome", "chrome://extensions", ["chrome.exe"], ["google-chrome", "google-chrome-stable"]),
-                ("edge", "Edge", "edge://extensions", ["msedge.exe"], ["microsoft-edge", "microsoft-edge-stable"]),
-                ("brave", "Brave", "brave://extensions", ["brave.exe"], ["brave-browser", "brave"]),
-                ("vivaldi", "Vivaldi", "vivaldi://extensions", ["vivaldi.exe"], ["vivaldi", "vivaldi-stable"]),
-                ("chromium", "Chromium", "chrome://extensions", [], ["chromium", "chromium-browser"]),
-                ("firefox", "Firefox", "about:debugging#/runtime/this-firefox", ["firefox.exe"], ["firefox"])]
-    # where Chrome, Edge and Chromium look for helper programs (Brave, Opera and Vivaldi use Chrome's)
-    REG_KEYS = [r"Software\Google\Chrome\NativeMessagingHosts",
-                r"Software\Chromium\NativeMessagingHosts",
-                r"Software\Microsoft\Edge\NativeMessagingHosts"]
-    # on Linux, each browser looks in a folder of its own (for the ones that are installed)
-    LINUX_DIRS = ["google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser",
-                  "microsoft-edge", "vivaldi"]
-    available = IS_WIN or IS_LINUX
-    managed = available and not os.environ.get("JOURNAL_DATA")   # a test copy leaves the browsers alone
+# ---------------------------------------------------------------- what the Passwords page left behind
+# (My Journal kept logins too, until 1.3.11, with a browser extension and a phone app to fill them in)
+OLD_LOGINS = ("vault", "vault_key", "vault_sites", "vault_gone")        # where they are in a journal saved by then
+OLD_SETTINGS = ("autofill_ask", "autofill_never", "password_maker", "phones")      # ...and what goes with them
 
-    @staticmethod
-    def pipe_name():
-        if os.environ.get("MYJOURNAL_AUTOFILL_PIPE"):
-            return local_name(os.environ["MYJOURNAL_AUTOFILL_PIPE"])
-        import getpass
-        name = "MyJournalAutofill-" + getpass.getuser()
-        if os.environ.get("JOURNAL_DATA"):
-            name += "-" + hashlib.sha256(os.path.abspath(os.environ["JOURNAL_DATA"]).encode("utf-8")).hexdigest()[:10]
-        return local_name(name)
 
-    @staticmethod
-    def extension_dir():
-        if FROZEN:
-            return os.path.join(os.path.dirname(sys.executable), "browser-extension")
-        return os.path.join(APP_DIR, "browser-extension")
-
-    @classmethod
-    def helper_command(cls, folder):
-        """The program the browser starts: the installed helper, or a little .bat running the script."""
-        if FROZEN:
-            return os.path.join(os.path.dirname(sys.executable), "my-journal-autofill" + (".exe" if IS_WIN else ""))
-        if not IS_WIN:                                  # a little shell script running the helper with this Python
-            sh = os.path.join(folder, "my-journal-autofill.sh")
-            write_file(sh, f'#!/bin/sh\nexec "{sys.executable}" -u "{os.path.join(APP_DIR, "autofill_host.py")}" "$@"\n'
-                       .encode("utf-8"))
-            os.chmod(sh, 0o755)
-            return sh
-        exe = os.path.join(os.path.dirname(sys.executable), "python.exe")   # a console one: it talks over stdio
-        if not os.path.exists(exe):
-            exe = sys.executable
-        bat = os.path.join(folder, "my-journal-autofill.bat")
-        write_file(bat, f'@echo off\r\n"{exe}" -u "{os.path.join(APP_DIR, "autofill_host.py")}" %*\r\n'.encode("utf-8"))
-        return bat
-
-    @classmethod
-    def host_manifests(cls, folder):
-        """What tells each kind of browser about the helper: (Chromium's, Firefox's), as JSON bytes. Firefox
-        names the extension by its id where Chromium browsers give its address."""
-        base = {"name": cls.HOST, "description": "My Journal autofill", "path": cls.helper_command(folder), "type": "stdio"}
-        chromium = dict(base, allowed_origins=[f"chrome-extension://{cls.EXTENSION_ID}/"])
-        firefox = dict(base, allowed_extensions=[cls.FIREFOX_ID])
-        return json.dumps(chromium, indent=1).encode("utf-8"), json.dumps(firefox, indent=1).encode("utf-8")
-
-    @staticmethod
-    def firefox_host_dirs(home=None):
-        """Where Firefox on Linux looks for helpers: ~/.mozilla (Firefox installed the usual way, and the Snap,
-        which asks the desktop to start the helper for it), and the Snap's own copy of it."""
-        home = home or os.path.expanduser("~")
-        out = [os.path.join(home, ".mozilla", "native-messaging-hosts")]
-        if os.path.isdir(os.path.join(home, "snap", "firefox")):
-            out.append(os.path.join(home, "snap", "firefox", "common", ".mozilla", "native-messaging-hosts"))
-        return out
-
-    @classmethod
-    def has_firefox_linux(cls, home=None):
-        home = home or os.path.expanduser("~")
-        return bool(shutil.which("firefox")) or os.path.isdir(os.path.join(home, ".mozilla")) or \
-            os.path.isdir(os.path.join(home, "snap", "firefox"))
-
-    @classmethod
-    def register(cls, folder):
-        """Tell the browsers where the helper is. Done at every start, so it follows the app if it moves."""
-        if not cls.managed:
-            return False
-        try:
-            os.makedirs(folder, exist_ok=True)
-            chromium, firefox = cls.host_manifests(folder)
-            manifest = os.path.join(folder, cls.HOST + ".json")
-            write_file(manifest, chromium)
-            if not IS_WIN:
-                config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-                for browser in cls.LINUX_DIRS:
-                    if os.path.isdir(os.path.join(config, browser)):       # only the browsers you have
-                        hosts = os.path.join(config, browser, "NativeMessagingHosts")
-                        os.makedirs(hosts, exist_ok=True)
-                        write_file(os.path.join(hosts, cls.HOST + ".json"), chromium)
-                if cls.has_firefox_linux():
-                    for hosts in cls.firefox_host_dirs():
-                        os.makedirs(hosts, exist_ok=True)
-                        write_file(os.path.join(hosts, cls.HOST + ".json"), firefox)
-                return True
-            import winreg
-            ff_manifest = os.path.join(folder, "firefox", cls.HOST + ".json")
-            os.makedirs(os.path.dirname(ff_manifest), exist_ok=True)
-            write_file(ff_manifest, firefox)
-            for key in cls.REG_KEYS:
-                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + "\\" + cls.HOST) as k:
-                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, manifest)
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, cls.FIREFOX_REG_KEY + "\\" + cls.HOST) as k:
-                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, ff_manifest)
-            return True
-        except OSError:
-            return False
-
-    @classmethod
-    def firefox_package(cls, folder):
-        """The extension for Firefox, as one file to load: the same scripts, with Firefox's manifest."""
-        import io, zipfile
-        src = cls.extension_dir()
-        out = os.path.join(folder, cls.XPI)
-        os.makedirs(folder, exist_ok=True)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for root, dirs, files in os.walk(src):
-                dirs.sort()
-                for name in sorted(files):
-                    full = os.path.join(root, name)
-                    rel = os.path.relpath(full, src).replace(os.sep, "/")
-                    if rel in ("manifest.json", "manifest.firefox.json"):
-                        continue
-                    info = zipfile.ZipInfo(rel, (2020, 1, 1, 0, 0, 0))    # (the same file each time, for the same scripts)
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    z.writestr(info, open(full, "rb").read())
-            info = zipfile.ZipInfo("manifest.json", (2020, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(info, open(os.path.join(src, "manifest.firefox.json"), "rb").read())
-        data = buf.getvalue()
-        try:
-            if open(out, "rb").read() == data:       # already made (Firefox may even have it open): leave it be
-                return out
-        except OSError:
-            pass
-        write_file(out, data)
-        return out
-
-    @classmethod
-    def browsers(cls):
-        """The browsers on this computer it can be added to: [(key, name, extensions page, program)]."""
-        out = []
-        for key, name, page, win, linux in cls.BROWSERS:
-            exe = None
-            if IS_WIN:
-                for prog in win:
-                    exe = cls.windows_program(prog)
-                    if exe:
-                        break
-            else:
-                exe = next((shutil.which(prog) for prog in linux if shutil.which(prog)), None)
-            if exe:
-                out.append((key, name, page, exe))
-        return out
-
-    @staticmethod
-    def windows_program(prog):
-        """Where Windows says a program is (its "App Paths" entry), if it's installed."""
+def forget_browser_helper(folder, home=None, keys=r"Software"):
+    """Browsers were told where to find the extension's helper: take that out again, and its files (in folder)."""
+    name = "com.myjournal.autofill"
+    if IS_WIN:
         import winreg
-        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for browser in (r"Google\Chrome", "Chromium", r"Microsoft\Edge", "Mozilla"):
             try:
-                with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths" + "\\" + prog) as k:
-                    path = winreg.QueryValueEx(k, "")[0].strip('"')
-                    if path and os.path.exists(path):
-                        return path
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, "\\".join((keys, browser, "NativeMessagingHosts", name)))
             except OSError:
                 pass
-        return None
-
-    @staticmethod
-    def host_of(url):
-        from urllib.parse import urlsplit
-        u = (url or "").strip()
-        if u and "://" not in u:
-            u = "https://" + u
-        try:
-            h = (urlsplit(u).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return ""
-        return h[4:] if h.startswith("www.") else h
-
-    @classmethod
-    def login_hosts(cls, login):
-        """The sites a login is for: its website, or its name if that's an address (e.g. "github.com")."""
-        out = set()
-        h = cls.host_of(login.get("url"))
-        if h:
-            out.add(h)
-        site = (login.get("site") or "").strip()
-        if not h and "." in site and " " not in site:
-            h = cls.host_of(site)
-            if h and "." in h:
-                out.add(h)
-        return out
-
-    # addresses where each subdomain belongs to someone different: those must match exactly
-    SHARED = ("github.io", "gitlab.io", "blogspot.com", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev",
-              "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net", "onrender.com",
-              "glitch.me", "neocities.org", "wordpress.com", "tumblr.com", "substack.com", "myshopify.com",
-              "s3.amazonaws.com", "workers.dev", "fly.dev", "repl.co", "ngrok.io", "ngrok-free.app")
-    TWO_PART = ("co", "com", "net", "org", "gov", "ac", "edu", "ltd", "plc", "me", "nhs", "sch", "nic")
-    # three-part endings that many separate sites share, like co.uk: universal-credit.service.gov.uk is one site,
-    # and the tax service at www.tax.service.gov.uk another
-    THREE_PART = ("service.gov.uk", "campaign.gov.uk", "blogspot.co.uk")
-
-    @classmethod
-    def base(cls, host):
-        """The site's own domain: mail.google.com -> google.com, www.bbc.co.uk -> bbc.co.uk.
-        On shared hosting (someone.github.io) and for plain addresses (localhost, 10.0.0.1), the whole host."""
-        parts = host.split(".")
-        if len(parts) < 2 or host.replace(".", "").isdigit() or ":" in host or "[" in host:
-            return host
-        for shared in cls.SHARED:
-            if host == shared or host.endswith("." + shared):
-                return host
-        for end in cls.THREE_PART:
-            if host.endswith("." + end):
-                return ".".join(parts[-4:])
-        n = 3 if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in cls.TWO_PART else 2
-        return ".".join(parts[-n:])
-
-    @classmethod
-    def site_name(cls, host):
-        """What an auto-saved login is called: www.amazon.co.uk -> amazon, mail.google.com -> google.
-        Shared hosting and plain addresses keep the whole host (someone.github.io, localhost)."""
-        b = cls.base(host)
-        if b == host and (host.count(".") < 1 or host.replace(".", "").isdigit() or ":" in host or "[" in host
-                          or any(host == sh or host.endswith("." + sh) for sh in cls.SHARED)):
-            return host
-        return b.split(".")[0] or host
-
-    # words around a site's name in a sign-in page's title: "Sign in to your PayPal account", "Sign in - Google Accounts"
-    LOGIN_WORDS = re.compile(
-        r"\b(?:single\s+sign[\s-]?on|sign[\s-]?in|sign[\s-]?on|sign[\s-]?up|log[\s-]?in|log[\s-]?on|login|logon|signin|"
-        r"my\s+account|accounts?|welcome|identity|authentication|authenticate|verification|verify|sso|portal|"
-        r"to\s+continue|continue|password|secure|page|home|your|with|to|of\s+the|for)\b", re.I)
-
-    @classmethod
-    def page_name(cls, host, names):
-        """What the page calls its site, if it plainly is this site: "Open University" for ou-identity.open.ac.uk
-        titled "Sign in | The Open University". Its own og:site_name first, then the parts of its title.
-        None if nothing fits, and the login is named after the address instead."""
-        label = re.sub(r"[^a-z0-9]", "", cls.site_name(host).lower())
-        if not label or label == host.replace(".", "") or len(label) < 2:
-            return None
-        for raw in names or []:
-            raw = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or ""))[:150]
-            picks = []
-            for part in re.split(r"\s+[|\-\u2013\u2014\u00b7:\u2022»›]\s+|\s*[|\u00b7\u2022»›]\s*", raw):
-                name = cls.LOGIN_WORDS.sub(" ", part)
-                name = re.sub(r"^\s*the\s+", "", re.sub(r"\s+", " ", name), flags=re.I).strip(" -–—:|·,.!?'\"")
-                if re.fullmatch(r"[\w-]+(\.[a-z]{2,})+", name, re.I):       # "reddit.com": the address again
-                    name = name.split(".")[0]
-                key = re.sub(r"[^a-z0-9]", "", name.lower())
-                if (name and len(name) <= 40 and len(name.split()) <= 5 and key
-                        and (label in key or (len(key) >= 3 and key in label))):
-                    picks.append(name)
-            if picks:
-                return min(picks, key=len)
-        return None
-
-    @classmethod
-    def fits(cls, login, page_host):
-        return bool(page_host) and cls.base(page_host) in {cls.base(h) for h in cls.login_hosts(login)}
-
-    @staticmethod
-    def tag(host):
-        """A one-way code for a site, so locked logins can say "there's one for this site" without saying which."""
-        return hashlib.sha256(("my-journal-autofill:" + host).encode("utf-8")).hexdigest()[:20]
-
-
-# ---------------------------------------------------------------- your phone, over the home Wi-Fi
-def qr_matrix(data):
-    """A QR code for some bytes (byte mode, medium error correction, versions 1-10): rows of True for dark."""
-    ECC = (10, 16, 26, 18, 24, 16, 18, 22, 22, 26)            # error-correction bytes per block, level M
-    BLOCKS = (1, 1, 1, 2, 2, 4, 4, 4, 5, 5)
-
-    def raw_bytes(ver):
-        n = (16 * ver + 128) * ver + 64
-        if ver >= 2:
-            a = ver // 7 + 2
-            n -= (25 * a - 10) * a - 55
-            if ver >= 7:
-                n -= 36
-        return n // 8
-
-    for ver in range(1, 11):
-        cap = raw_bytes(ver) - ECC[ver - 1] * BLOCKS[ver - 1]
-        if 4 + (8 if ver < 10 else 16) + 8 * len(data) <= cap * 8:
-            break
     else:
-        raise ValueError("too long for a QR code")
-    bits = []
-
-    def put(v, n):
-        bits.extend((v >> i) & 1 for i in range(n - 1, -1, -1))
-    put(4, 4)
-    put(len(data), 8 if ver < 10 else 16)
-    for b in data:
-        put(b, 8)
-    put(0, min(4, cap * 8 - len(bits)))
-    put(0, -len(bits) % 8)
-    words = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
-    pad = 0xEC
-    while len(words) < cap:
-        words.append(pad)
-        pad ^= 0xEC ^ 0x11
-    # Reed-Solomon over GF(256)
-    exp, log = [0] * 512, [0] * 256
-    x = 1
-    for i in range(255):
-        exp[i], log[x] = x, i
-        x <<= 1
-        if x & 0x100:
-            x ^= 0x11D
-    for i in range(255, 512):
-        exp[i] = exp[i - 255]
-    mul = lambda a, b: 0 if a == 0 or b == 0 else exp[log[a] + log[b]]
-    n_ecc, n_blocks, raw = ECC[ver - 1], BLOCKS[ver - 1], raw_bytes(ver)
-    gen = [1]
-    for i in range(n_ecc):                    # (x - a^0)(x - a^1)...: highest power first
-        nxt = [0] * (len(gen) + 1)
-        for j, g in enumerate(gen):
-            nxt[j] ^= g
-            nxt[j + 1] ^= mul(g, exp[i])
-        gen = nxt
-    short = n_blocks - raw % n_blocks
-    short_len = raw // n_blocks
-    blocks, k = [], 0
-    for i in range(n_blocks):
-        dlen = short_len - n_ecc + (0 if i < short else 1)
-        dat = words[k:k + dlen]
-        k += dlen
-        rem = [0] * n_ecc
-        for b in dat:
-            f = b ^ rem[0]
-            rem = rem[1:] + [0]
-            for j in range(n_ecc):
-                rem[j] ^= mul(gen[j + 1], f)
-        blocks.append((dat, rem))
-    out = []
-    for i in range(short_len - n_ecc + 1):
-        for dat, _ in blocks:
-            if i < len(dat):
-                out.append(dat[i])
-    for i in range(n_ecc):
-        for _, rem in blocks:
-            out.append(rem[i])
-    size = ver * 4 + 17
-    dark = [[False] * size for _ in range(size)]
-    fixed = [[False] * size for _ in range(size)]
-
-    def setf(x, y, v):
-        dark[y][x], fixed[y][x] = bool(v), True
-    for i in range(size):                      # timing
-        setf(6, i, i % 2 == 0)
-        setf(i, 6, i % 2 == 0)
-    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):      # finders, with their light borders
-        for dy in range(-4, 5):
-            for dx in range(-4, 5):
-                xx, yy = cx + dx, cy + dy
-                if 0 <= xx < size and 0 <= yy < size:
-                    d = max(abs(dx), abs(dy))
-                    setf(xx, yy, d not in (2, 4))
-    if ver > 1:                                # alignment patterns
-        na = ver // 7 + 2
-        step = (ver * 8 + na * 3 + 5) // (na * 4 - 4) * 2
-        pos = [6] + sorted(size - 7 - i * step for i in range(na - 1))
-        for i, ax in enumerate(pos):
-            for j, ay in enumerate(pos):
-                if (i, j) in ((0, 0), (0, na - 1), (na - 1, 0)):
-                    continue
-                for dy in range(-2, 3):
-                    for dx in range(-2, 3):
-                        setf(ax + dx, ay + dy, max(abs(dx), abs(dy)) != 1)
-
-    def format_bits(mask):
-        d = (0 << 3) | mask                    # level M is 00
-        r = d
-        for _ in range(10):
-            r = (r << 1) ^ ((r >> 9) * 0x537)
-        b = (d << 10 | r) ^ 0x5412
-        bit = lambda i: (b >> i) & 1
-        for i in range(6):
-            setf(8, i, bit(i))
-        setf(8, 7, bit(6))
-        setf(8, 8, bit(7))
-        setf(7, 8, bit(8))
-        for i in range(9, 15):
-            setf(14 - i, 8, bit(i))
-        for i in range(8):
-            setf(size - 1 - i, 8, bit(i))
-        for i in range(8, 15):
-            setf(8, size - 15 + i, bit(i))
-        setf(8, size - 8, 1)
-    format_bits(0)                             # (reserves its places; drawn for real once the mask is chosen)
-    if ver >= 7:
-        r = ver
-        for _ in range(12):
-            r = (r << 1) ^ ((r >> 11) * 0x1F25)
-        b = ver << 12 | r
-        for i in range(18):
-            v = (b >> i) & 1
-            a, c = size - 11 + i % 3, i // 3
-            setf(a, c, v)
-            setf(c, a, v)
-    i, total = 0, len(out) * 8
-    right = size - 1
-    while right >= 1:                          # the zigzag, two columns at a time
-        if right == 6:
-            right = 5
-        for vert in range(size):
-            for j in range(2):
-                x = right - j
-                y = size - 1 - vert if (right + 1) & 2 == 0 else vert
-                if not fixed[y][x] and i < total:
-                    dark[y][x] = bool((out[i >> 3] >> (7 - (i & 7))) & 1)
-                    i += 1
-        right -= 2
-    masks = (lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
-             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
-             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
-             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0)
-
-    def flip(m):
-        for y in range(size):
-            for x in range(size):
-                if not fixed[y][x] and masks[m](x, y):
-                    dark[y][x] = not dark[y][x]
-
-    def penalty():
-        score = 0
-        lines = dark + [list(c) for c in zip(*dark)]
-        for ln in lines:
-            run, prev = 0, None
-            for v in ln:
-                run = run + 1 if v == prev else 1
-                prev = v
-                if run == 5:
-                    score += 3
-                elif run > 5:
-                    score += 1
-            s = "".join("1" if v else "0" for v in ln)
-            score += 40 * (s.count("10111010000") + s.count("00001011101"))
-        for y in range(size - 1):
-            for x in range(size - 1):
-                if dark[y][x] == dark[y][x + 1] == dark[y + 1][x] == dark[y + 1][x + 1]:
-                    score += 3
-        n = sum(map(sum, dark))
-        score += abs(n * 20 - size * size * 10) // (size * size) * 10
-        return score
-    best = None
-    for m in range(8):
-        flip(m)
-        format_bits(m)
-        sc = penalty()
-        if best is None or sc < best[0]:
-            best = (sc, m)
-        flip(m)
-    flip(best[1])
-    format_bits(best[1])
-    return dark
-
-
-def login_stamp():
-    """When a login was last changed, to the second (UTC): which copy wins when your phone and PC both changed it."""
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def merge_gone(a, b):
-    """Deleted logins, {id: when}, from both sides: the later time each, forgetting those over a year old."""
-    out = dict(a or {})
-    for k, v in (b or {}).items():
-        if isinstance(k, str) and isinstance(v, str) and v > out.get(k, ""):
-            out[k] = v
-    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {k: v for k, v in out.items() if v >= old}
-
-
-LOGIN_FIELDS = ("site", "user", "password", "url", "group", "notes")
-
-
-def stamp_login(e, old, now=None):
-    """Note which of a login's fields just changed (from old, a copy of them before), and when: so when your
-    phone and PC both changed it, each field is kept as it was changed last. Returns whether any did."""
-    now = now or login_stamp()
-    changed = [f for f in LOGIN_FIELDS if (e.get(f) or "") != (old.get(f) or "")]
-    if changed:
-        st = e.get("stamps") if isinstance(e.get("stamps"), dict) else {}
-        e["stamps"] = dict(st, **{f: now for f in changed})
-        e["edited"] = now
-    return bool(changed)
-
-
-def merge_login(mine, theirs):
-    """The same login changed here and on a phone, put together field by field: each field as it was changed
-    last (a password changed on the phone and the notes here: both kept). A field neither noted a change to
-    goes with the copy changed last (this PC's on a tie)."""
-    em, et = mine.get("edited") or "", theirs.get("edited") or ""
-    later = theirs if et > em else mine
-    sm = mine.get("stamps") if isinstance(mine.get("stamps"), dict) else {}
-    st = theirs.get("stamps") if isinstance(theirs.get("stamps"), dict) else {}
-    out = dict(later)
-    stamps = {}
-    for f in LOGIN_FIELDS:
-        tm, tt = str(sm.get(f) or ""), str(st.get(f) or "")
-        src = mine if tm > tt else theirs if tt > tm else later
-        if f in src:
-            out[f] = src[f]
-        else:
-            out.pop(f, None)
-        if max(tm, tt):
-            stamps[f] = max(tm, tt)
-    if stamps:
-        out["stamps"] = stamps
-    else:
-        out.pop("stamps", None)
-    out["edited"] = max(em, et)
-    return out
-
-
-def merge_logins(mine, theirs, gone):
-    """This PC's logins and a phone's together: a login changed on both put together field by field (each field
-    as it was changed last), leaving out any deleted since."""
-    out = {}
-    for e in list(mine):
-        out[e["id"]] = e
-    for e in theirs:
-        if not isinstance(e, dict) or not isinstance(e.get("id"), str):
-            continue
-        cur = out.get(e["id"])
-        if cur is None:
-            out[e["id"]] = e
-        elif e != cur:
-            out[e["id"]] = merge_login(cur, e)
-    return [e for k, e in out.items() if not (k in gone and gone[k] >= (e.get("edited") or ""))]
-
-
-class PhoneLink:
-    """Your phone keeps a copy of your logins, and the two keep in step over your Wi-Fi (both ways).
-    Paired once by a QR code that carries a secret only the two of them know; every message between them is
-    sealed with it (AES-256-GCM), and the logins inside are still sealed with your journal's password."""
-    PORT = 47390                  # TCP for syncing, UDP for "where are you?" (on a new address)
-    VERSION = 1
-
-    @staticmethod
-    def msg_key(secret):
-        return hmac.new(secret, b"my-journal phone link 1", hashlib.sha256).digest()
-
-    @classmethod
-    def seal(cls, secret, phone, way, obj):
-        nonce = secrets.token_bytes(12)
-        body, tag = Vault.aes_gcm(cls.msg_key(secret), nonce, json.dumps(obj).encode("utf-8"),
-                                  ("MJ1|" + way + "|" + phone).encode())
-        return {"phone": phone, "nonce": base64.b64encode(nonce).decode(), "box": base64.b64encode(body + tag).decode()}
-
-    @classmethod
-    def open(cls, secret, phone, way, msg):
-        box = base64.b64decode(msg["box"])
-        if len(box) < 16:
-            raise BadPassword()
-        data = Vault.aes_gcm(cls.msg_key(secret), base64.b64decode(msg["nonce"]), box[:-16],
-                             ("MJ1|" + way + "|" + phone).encode(), box[-16:])
-        return json.loads(data.decode("utf-8"))
-
-    @staticmethod
-    def addresses():
-        """This PC's addresses on the home network (IPv4)."""
-        out = []
-        if QTcpServer is None:
-            return out
-        for iface in QNetworkInterface.allInterfaces():
-            fl = iface.flags()
-            if not (fl & QNetworkInterface.InterfaceFlag.IsUp and fl & QNetworkInterface.InterfaceFlag.IsRunning) \
-                    or fl & QNetworkInterface.InterfaceFlag.IsLoopBack:
-                continue
-            for entry in iface.addressEntries():
-                a = entry.ip()
-                if a.protocol() == QAbstractSocket.NetworkLayerProtocol.IPv4Protocol and not a.isLoopback():
-                    t = a.toString()
-                    if t.startswith(("10.", "192.168.")) or re.match(r"172\.(1[6-9]|2\d|3[01])\.", t):
-                        out.append(t)
-        return out
-
-    @staticmethod
-    def pair_text(pc, phone, secret, port, addrs):
-        """What the pairing QR code says."""
-        return "MJP1|" + pc + "|" + phone + "|" + base64.urlsafe_b64encode(secret).decode().rstrip("=") + "|" + \
-            str(port) + "|" + ",".join(addrs[:4])
+        home = home or os.path.expanduser("~")
+        config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        places = [os.path.join(config, b, "NativeMessagingHosts") for b in
+                  ("google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "vivaldi")]
+        places += [os.path.join(home, ".mozilla", "native-messaging-hosts"),
+                   os.path.join(home, "snap", "firefox", "common", ".mozilla", "native-messaging-hosts")]
+        for place in places:
+            try:
+                os.remove(os.path.join(place, name + ".json"))
+            except OSError:
+                pass
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 class Autostart:
@@ -1080,22 +498,6 @@ class StampHighlighter(QSyntaxHighlighter):
     def highlightBlock(self, text):
         if STAMP_RE.match(text):
             self.setFormat(0, len(text), self.fmt)
-
-
-def group_key(e):
-    """A login's group, as compared: "Work" and "work " are the same group. "" for none."""
-    return (e.get("group") or "").strip().casefold()
-
-
-def group_names(entries):
-    """{group key: how it's written}: the most common spelling, a capital letter winning a tie."""
-    spellings = {}
-    for e in entries:
-        if group_key(e):
-            name = e["group"].strip()
-            spellings.setdefault(group_key(e), {}).setdefault(name, 0)
-            spellings[group_key(e)][name] += 1
-    return {k: max(v, key=lambda n: (v[n], n[:1].isupper(), n)) for k, v in spellings.items()}
 
 
 VOLUMES = {"typing_sounds": "typing_volume", "page_sound": "page_volume"}     # each sound's switch -> its own volume
@@ -1702,11 +1104,7 @@ class Store:
         self.todos = []     # {id, text, done, created}
         self.notes = []     # {id, text, color, x, y, w, h, visible, pinned}
         self.shop_lists = []    # archived shopping lists: {id, archived, items: [{text, got}]} (before 1.3.10, not all got)
-        self.vault = None   # saved logins: sealed with the Passwords password, base64
-        self.vault_key = None   # ...and the key that opens them, base64: kept inside the journal, so Passwords
-                                # open whenever the journal does (no second password)
-        self.vault_sites = []   # Autofill.tag() of each login's site, for "there's a login here" while locked
-        self.vault_gone = {}    # logins deleted: {id: when}, so a phone deletes them too (and doesn't bring them back)
+        self.old_logins = {}    # saved logins from when it had a Passwords page: only kept till you've said what to do
         self.settings = {}
         self.recovered_from = None
         # when it's kept in a folder you chose, this PC's file is a copy of it, which also holds
@@ -1846,17 +1244,14 @@ class Store:
                 self.shop_lists.append({"id": new_id(), "archived": when or dt.datetime.now().isoformat(timespec="seconds"),
                                         "items": [{"text": t.get("text", ""), "got": True} for t in ts]})
             self.todos[:] = [t for t in self.todos if not any(t is o for o in old)]
-        self.vault = raw.get("vault")       # saved logins, sealed with their own password (or None)
-        self.vault_key = raw.get("vault_key") if self.vault else None
-        self.vault_sites = list(raw.get("vault_sites") or [])
-        self.vault_gone = dict(raw.get("vault_gone") or {}) if self.vault else {}
+        self.old_logins = {k: raw[k] for k in OLD_LOGINS if raw.get(k)} if raw.get("vault") else {}
         for note in self.notes:                 # the old bright yellow is now a soft cream
             if note.get("color", "").lower() == "#f4e3a0":
                 note["color"] = NOTE_COLORS["Cream"]
             if (note.get("w"), note.get("h")) in OLD_NOTE_SIZES:  # never resized: use the new default
                 note["w"], note["h"] = NOTE_SIZE
         self.settings.clear()
-        self.settings.update(raw.get("settings", {}))
+        self.settings.update((k, v) for k, v in raw.get("settings", {}).items() if self.old_logins or k not in OLD_SETTINGS)
 
     def use_shared(self, raw):
         """Take on the folder's journal, keeping the settings that belong to this PC."""
@@ -1870,14 +1265,7 @@ class Store:
                "notes": self.notes, "settings": self.settings}
         if self.shop_lists:
             out["shop_lists"] = self.shop_lists
-        if self.vault:
-            out["vault"] = self.vault
-            if self.vault_key:
-                out["vault_key"] = self.vault_key
-            if self.vault_sites:
-                out["vault_sites"] = self.vault_sites
-            if self.vault_gone:
-                out["vault_gone"] = self.vault_gone
+        out.update(self.old_logins)
         return out
 
     def fingerprint(self):
@@ -1886,9 +1274,19 @@ class Store:
         return hashlib.sha256(json.dumps(out, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def has_words(self):
-        """Anything written in this copy: pages, to-dos, sticky notes or saved logins."""
+        """Anything written in this copy: pages, to-dos or sticky notes (or old logins)."""
         return bool(any((v or "").strip() for v in self.journal.values()) or self.todos or self.shop_lists
-                    or any((n.get("text") or "").strip() for n in self.notes) or self.vault)
+                    or any((n.get("text") or "").strip() for n in self.notes) or self.old_logins)
+
+    def read_old_logins(self, password=None):
+        """The logins left from the Passwords page, [{site, user, password, url…}], or None if they won't open (up to
+        1.2.14 they could have a password of their own: they need that)."""
+        try:
+            raw = base64.b64decode(self.old_logins["vault"])
+            key = Vault.key_for(raw, password) if password else base64.b64decode(self.old_logins["vault_key"])
+            return list(Vault.open_with_key(raw, key))
+        except (BadPassword, KeyError, ValueError, TypeError, zlib.error):
+            return None
 
     def snapshot(self):
         return json.loads(json.dumps(self.payload()))
@@ -2563,7 +1961,7 @@ class LinedTextEdit(QTextEdit):
     def _on_page(self, e):
         """A click (or a drag) below a page's last line goes on its last line, not the next page's first; above
         its first line, on its first line, not the last of the page before."""
-        if self.pinned is None:                  # (not a journal page: a box like a login's notes)
+        if self.pinned is None:                  # (not a journal page)
             return e
         top, bottom = 2, self.lines * self.page.L - 2
         y = e.position().y()
@@ -4344,812 +3742,6 @@ class ShopArchiveContent(Content):
         p.restore()
 
 
-def secret_mime(text):
-    """Clipboard contents for a password: kept out of clipboard history (Win+V), off other devices, and
-    skipped by Linux clipboard managers."""
-    md = QMimeData()
-    md.setText(text)
-    for fmt, val in (("ExcludeClipboardContentFromMonitorProcessing", b"\0"),
-                     ("CanIncludeInClipboardHistory", b"\0\0\0\0"),
-                     ("CanUploadToCloudClipboard", b"\0\0\0\0")):
-        md.setData(f'application/x-qt-windows-mime;value="{fmt}"', QByteArray(val))
-    md.setData("x-kde-passwordManagerHint", QByteArray(b"secret"))
-    return md
-
-
-class SecretView(QTextEdit):
-    """The password maker's password: plain to read, and you can drag across it to pick out a part. Copying
-    a part (Ctrl+C) is like any password copy: kept out of clipboard history, and cleared after 30 seconds."""
-
-    def __init__(self, parent, app):
-        super().__init__(parent)
-        self.app = app
-        self.setReadOnly(True)
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)          # (the box keeps the keys: arrows, Enter, Esc)
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        self.setFrameStyle(QFrame.Shape.NoFrame)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setAcceptDrops(False)
-        self.viewport().setAutoFillBackground(False)
-        self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
-        self.document().setDocumentMargin(0)
-        self.base = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        self.base.setPointSizeF(11)
-        self.retheme()
-
-    def retheme(self):
-        T = self.app.T
-        pal = self.palette()
-        for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-            pal.setColor(group, QPalette.ColorRole.Text, QColor(T.ink))
-            pal.setColor(group, QPalette.ColorRole.Highlight, mix(QColor(T.red), QColor(T.paper_light), .62))
-            pal.setColor(group, QPalette.ColorRole.HighlightedText, QColor(T.ink))
-        self.setPalette(pal)
-        self.setStyleSheet("QTextEdit { background: transparent; }")
-
-    def show_password(self, text, phrase):
-        """Put it up, its letters smaller if need be so all of it shows; a passphrase breaks between words."""
-        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere if phrase
-                             else QTextOption.WrapMode.WrapAnywhere)
-        font = QFont(self.base)
-        self.document().setDefaultFont(font)
-        self.setPlainText(text)
-        doc = self.document()
-        doc.setTextWidth(self.viewport().width())
-        while font.pointSizeF() > 6.5 and doc.size().height() > self.viewport().height():
-            font.setPointSizeF(font.pointSizeF() - .5)
-            doc.setDefaultFont(font)
-            doc.setTextWidth(self.viewport().width())
-
-    def selected(self):
-        return self.textCursor().selectedText()
-
-    def createMimeDataFromSelection(self):
-        return secret_mime(self.selected())
-
-
-# the kinds of character the password maker can use: (key, what it's called, the characters)
-PW_SETS = (("upper", "A–Z", string.ascii_uppercase),
-           ("lower", "a–z", string.ascii_lowercase),
-           ("digits", "0–9", string.digits),
-           ("symbols", "symbols  # % & ?", string.punctuation),
-           ("extended", "extended ASCII  é ß ¿", "".join(chr(c) for c in range(161, 256) if c != 173)))
-PW_MAX = 128
-# a passphrase: words from the EFF's long list (7,776 words, so each adds about 12.9 bits), and what goes between
-PP_MIN, PP_MAX = 1, 40
-PP_SEPS = (("-", "-"), (" ", "space"), (".", "."), ("_", "_"), ("", "none"))
-PP_CASES = (("lower", "lower"), ("title", "Title"), ("upper", "UPPER"), ("mixed", "mIxEd"))
-PW_DEFAULT = {"kind": "password", "length": 20, "upper": True, "lower": True, "digits": True, "symbols": True,
-              "extended": False, "words": 2, "sep": " ", "case": "title"}
-_WORDS = []
-
-
-def passphrase_words():
-    """The EFF's long word list (CC BY 3.0 US, www.eff.org/dice), read once when first needed."""
-    if not _WORDS:
-        with open(os.path.join(RES_DIR, "words", "eff_large_wordlist.txt"), encoding="utf-8") as f:
-            _WORDS.extend(w for w in (line.strip() for line in f) if w)
-    return _WORDS
-
-
-def password_options(raw=None):
-    """The password maker's choices, made safe: a length of 1 to 128, and at least one kind of character."""
-    raw = raw if isinstance(raw, dict) else {}
-    out = dict(PW_DEFAULT)
-    for key, lo, hi in (("length", 1, PW_MAX), ("words", PP_MIN, PP_MAX)):
-        try:
-            out[key] = max(lo, min(hi, int(raw.get(key, out[key]))))
-        except (TypeError, ValueError, OverflowError):
-            pass
-    for key in [k for k, _, _ in PW_SETS]:
-        if key in raw:
-            out[key] = bool(raw[key])
-    if raw.get("kind") in ("password", "passphrase"):
-        out["kind"] = raw["kind"]
-    if raw.get("sep") in [sep for sep, _ in PP_SEPS]:
-        out["sep"] = raw["sep"]
-    if raw.get("case") in [c for c, _ in PP_CASES]:
-        out["case"] = raw["case"]
-    if not any(out[k] for k, _, _ in PW_SETS):
-        out["lower"] = True
-    return out
-
-
-def make_secret(opts):
-    """A new password or passphrase, as the password maker's choices say."""
-    o = password_options(opts)
-    if o["kind"] == "passphrase":
-        return make_passphrase(o["words"], o["sep"], o["case"])
-    return make_password(o["length"], o["upper"], o["lower"], o["digits"], o["symbols"], o["extended"])
-
-
-def secret_bits(opts):
-    """About how strong a password or passphrase made with these choices is, in bits."""
-    o = password_options(opts)
-    if o["kind"] == "passphrase":
-        words = passphrase_words()
-        bits = o["words"] * math.log2(len(words))
-        if o["case"] == "mixed":                      # each letter upper or lower: a bit a letter
-            bits += o["words"] * sum(len(w) - w.count("-") for w in words) / len(words)
-        return bits
-    pool = sum(len(chars) for key, _, chars in PW_SETS if o[key])
-    return o["length"] * math.log2(pool)
-
-
-def make_passphrase(words=6, sep="-", case="lower"):
-    """Words picked at random from the EFF's list, e.g. "tidy-cradle-gnarly-ozone-mosaic-thread", in lower
-    case, Title Case, UPPER CASE or mIxEd case (each letter upper or lower at random)."""
-    rnd = secrets.SystemRandom()
-    pick = [rnd.choice(passphrase_words()) for _ in range(max(PP_MIN, min(PP_MAX, int(words))))]
-    if case == "title":
-        pick = [w.capitalize() for w in pick]
-    elif case == "upper":
-        pick = [w.upper() for w in pick]
-    elif case == "mixed":
-        pick = ["".join(c.upper() if rnd.random() < .5 else c for c in w) for w in pick]
-    return sep.join(pick)
-
-
-def make_password(length=20, upper=True, lower=True, digits=True, symbols=True, extended=False):
-    """A strong random password of the kinds of character chosen, with one of each when it's long enough."""
-    chosen = {"upper": upper, "lower": lower, "digits": digits, "symbols": symbols, "extended": extended}
-    sets = [chars for key, _, chars in PW_SETS if chosen[key]] or [string.ascii_lowercase]
-    length = max(1, min(PW_MAX, int(length)))
-    rnd = secrets.SystemRandom()
-    pw = [rnd.choice(chars) for chars in sets] if length >= len(sets) else []
-    pool = "".join(sets)
-    pw += [rnd.choice(pool) for _ in range(length - len(pw))]
-    rnd.shuffle(pw)
-    return "".join(pw)
-
-
-def paint_padlock(p, T, cx, cy, s=1.0):
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    pen = QPen(shade(T.tabs[3], .7), 7 * s)
-    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-    p.setPen(pen)
-    path = QPainterPath(QPointF(cx - 17 * s, cy + 2 * s))
-    path.lineTo(cx - 17 * s, cy - 16 * s)
-    path.arcTo(QRectF(cx - 17 * s, cy - 34 * s, 34 * s, 36 * s), 180, -180)
-    path.lineTo(cx + 17 * s, cy + 2 * s)
-    p.drawPath(path)
-    body = QRectF(cx - 28 * s, cy - 2 * s, 56 * s, 46 * s)
-    g = QLinearGradient(body.topLeft(), body.bottomLeft())
-    g.setColorAt(0, T.tabs[3])
-    g.setColorAt(1, shade(T.tabs[3], .78))
-    p.setPen(QPen(shade(T.tabs[3], .6), 1.4))
-    p.setBrush(g)
-    p.drawRoundedRect(body, 7 * s, 7 * s)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(shade(T.tabs[3], .45))
-    p.drawEllipse(QPointF(cx, cy + 16 * s), 5.5 * s, 5.5 * s)
-    p.drawRoundedRect(QRectF(cx - 2.5 * s, cy + 17 * s, 5 * s, 13 * s), 2 * s, 2 * s)
-
-
-class PasswordListContent(Content):
-    """The left page of Passwords: search, add, and every saved login."""
-    scrollbar = True
-    LIST_K = 2
-
-    def setup(self):
-        app, pg = self.app, self.page
-        self.search = None
-        if app.vault is not None:
-            self.search = PaperLineEdit(pg, app, self.book.vault_search, "search…")
-            self.search.textChanged.connect(self.searched)
-            self.search.show()
-            self.widgets.append(self.search)
-        self.rebuild()
-
-    def searched(self, text):
-        self.book.vault_search = text
-        self.rebuild()
-        self.page.update()
-
-    def rebuild(self):
-        """self.rows: ("group", key, name, count) headings, each followed by its logins ("login", entry).
-        No headings at all until some login has a group; logins without one come last, under "no group"."""
-        pg, app = self.page, self.app
-        self.entries, self.rows = [], []
-        if app.vault is not None:
-            q = self.book.vault_search.strip().lower()
-            self.entries = sorted((e for e in app.vault["entries"]
-                                   if not q or any(q in (e.get(k) or "").lower() for k in ("site", "user", "url", "group"))),
-                                  key=lambda e: (group_key(e) or "\uffff", (e.get("site") or "").strip().lower() or "\uffff", e["id"]))
-            if not any(group_key(e) for e in app.vault["entries"]):
-                self.rows = [("login", e) for e in self.entries]
-            else:
-                closed = self.book.vault_closed
-                names = group_names(app.vault["entries"])
-                for key, members in itertools.groupby(self.entries, group_key):
-                    members = list(members)
-                    name = names[key] if key else "no group"
-                    self.rows.append(("group", key, name, len(members)))
-                    if q or key not in closed:          # a search opens every group
-                        self.rows += [("login", e) for e in members]
-        self.max_scroll = max(0.0, pg.rule_y(self.LIST_K + len(self.rows) + 1) - (pg.h - 30)) if app.vault else 0.0
-        self.scroll = min(self.scroll, self.max_scroll)
-        self.place()
-
-    def place(self):
-        if self.search:
-            pg = self.page
-            self.search.place(pg.x0 + 24, pg.baseline(0) - self.scroll, pg.x1 - pg.x0 - 24)
-
-    def focus(self):
-        if self.search:
-            self.search.setFocus()
-
-    def lock_text(self):
-        if self.app.store.vault:
-            return 10, "unlock", self.app.vault_unlock
-        return 8, "set up Passwords", self.app.vault_setup
-
-    GEN = "make a strong password"
-
-    def gen_rect(self):
-        """"make a strong password": at the end of the add-a-login line; while locked, under "unlock"."""
-        pg, fm = self.page, QFontMetricsF(self.f.hand_small)
-        w = fm.horizontalAdvance(self.GEN)
-        if self.app.vault is None:
-            k = self.lock_text()[0] + 2
-            x = (pg.x0 + pg.x1 - w) / 2 if self.app.store.vault else pg.x0
-            return QRectF(x, pg.row_top(k), w, pg.L)
-        return QRectF(pg.x1 - w, pg.row_top(1) - self.scroll, w, pg.L)
-
-    def paint_gen(self, p):
-        r, f, T = self.gen_rect(), self.f, self.T
-        p.setFont(f.hand_small)
-        p.setPen(shade(T.red, .75) if self.hover == ("gen", None) else T.red)
-        p.drawText(QPointF(r.left(), r.top() + self.page.base), self.GEN)
-
-    def lock_rect(self):
-        """**lock** (with a little padlock), at the top right: locks the whole journal now."""
-        pg = self.page
-        fm = QFontMetricsF(self.f.hand)
-        w = fm.horizontalAdvance("lock") + 20
-        hfm = QFontMetricsF(self.f.head(self.T))
-        y = 20 + hfm.ascent() - self.scroll                 # on the title's line
-        return QRectF(pg.x1 - w, y - fm.ascent() - 2, w, fm.height() + 4)
-
-    def paint_lock(self, p):
-        T, r = self.T, self.lock_rect()
-        col = shade(T.red, .75) if self.hover == ("locknow", None) else T.red
-        cx, by = r.left() + 6, r.top() + r.height() * .62      # a small padlock, drawn in the red ink
-        p.setPen(QPen(col, 1.5))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        shackle = QPainterPath(QPointF(cx - 3.6, by - 3))
-        shackle.lineTo(cx - 3.6, by - 6)
-        shackle.arcTo(QRectF(cx - 3.6, by - 9.8, 7.2, 7.6), 180, -180)
-        shackle.lineTo(cx + 3.6, by - 3)
-        p.drawPath(shackle)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(col)
-        p.drawRoundedRect(QRectF(cx - 5.5, by - 3.5, 11, 8.5), 1.6, 1.6)
-        p.setFont(self.f.hand)
-        p.setPen(col)
-        p.drawText(QPointF(r.left() + 20, r.top() + 2 + QFontMetricsF(self.f.hand).ascent()), "lock")
-
-    def items(self):
-        app, pg = self.app, self.page
-        fm = QFontMetricsF(self.f.hand)
-        gen = (self.gen_rect(), ("gen", None), app.copy_strong_password)
-        if app.vault is None:
-            k, text, action = self.lock_text()
-            w = fm.horizontalAdvance(text)
-            x = (pg.x0 + pg.x1 - w) / 2 if app.store.vault else pg.x0
-            return [(QRectF(x, pg.baseline(k) - fm.ascent(), w, fm.height()), ("lock", None), action), gen]
-        out = [(QRectF(pg.x0, pg.row_top(1) - self.scroll, fm.horizontalAdvance("+ add a login"), pg.L),
-                ("add", None), app.add_login), gen, (self.lock_rect(), ("locknow", None), app.lock_now)]
-        for i, row in enumerate(self.rows):
-            r = QRectF(pg.x0 - 6, pg.row_top(self.LIST_K + i) - self.scroll + 2, pg.x1 - pg.x0 + 12, pg.L)
-            if row[0] == "group":
-                out.append((r, ("group", row[1]), lambda key=row[1]: self.fold(key)))
-            else:
-                out.append((r, ("login", row[1]["id"]), lambda e=row[1]: app.select_login(e)))
-        return out
-
-    # -- dragging a login onto a group (its heading, or any login in it)
-    def press(self, e):
-        key, _ = self.hit(e.position())
-        self.drag = {"id": key[1], "from": e.position(), "on": False} if key and key[0] == "login" else None
-        super().press(e)
-
-    def drop_target(self, pos):
-        """The group a login dropped here goes into: its key ("" for no group), or None for nowhere."""
-        if not any(row[0] == "group" for row in self.rows):
-            return None
-        key, _ = self.hit(pos)
-        if not key:
-            return None
-        if key[0] == "group":
-            return key[1]
-        if key[0] == "login":
-            e = next((e for e in self.app.vault["entries"] if e["id"] == key[1]), None)
-            return group_key(e) if e else None
-        return None
-
-    def move(self, e):
-        d = getattr(self, "drag", None)
-        if d and e.buttons() & Qt.MouseButton.LeftButton:
-            pos = e.position()
-            if not d["on"] and (pos - d["from"]).manhattanLength() > 8:
-                d["on"] = True
-            if d["on"]:
-                pg = self.page
-                if pos.y() < pg.ty + 10:                      # near an edge: scroll along
-                    self.set_scroll(self.scroll - 10)
-                elif pos.y() > pg.h - 40:
-                    self.set_scroll(self.scroll + 10)
-                d["pos"], d["target"] = pos, self.drop_target(pos)
-                self.page.setCursor(Qt.CursorShape.ClosedHandCursor if d["target"] is not None
-                                    else Qt.CursorShape.ForbiddenCursor)
-                self.page.update()
-                return
-        super().move(e)
-
-    def release(self, e):
-        d, self.drag = getattr(self, "drag", None), None
-        if d and d["on"]:
-            target = self.drop_target(e.position())
-            login = next((x for x in self.app.vault["entries"] if x["id"] == d["id"]), None) if self.app.vault else None
-            if login is not None and target is not None and target != group_key(login):
-                self.app.set_login_group(login, group_names(self.app.vault["entries"]).get(target, ""))
-            self.page.setCursor(Qt.CursorShape.ArrowCursor)
-            self.page.update()
-            return
-        super().release(e)
-
-    def leave(self):
-        super().leave()
-
-    # -- right-click: new group, move to a group, rename a group
-    def context(self, e):
-        key, _ = self.hit(e.position())
-        app = self.app
-        if not key or app.vault is None:
-            return
-        names = group_names(app.vault["entries"])
-        m = paper_menu(app, self.page)
-        if key[0] == "login":
-            login = next(x for x in app.vault["entries"] if x["id"] == key[1])
-            app.select_login(login)
-            mine = group_key(login)
-            m.addAction("New group…", lambda: self.new_group(login))
-            if names:
-                sub_menu = paper_menu(app, m)
-                sub_menu.setTitle("Move to group")
-                for k, name in sorted(names.items(), key=lambda kv: kv[1].lower()):
-                    a = sub_menu.addAction(name, lambda name=name: app.set_login_group(login, name))
-                    a.setCheckable(True)
-                    a.setChecked(k == mine)
-                    a.setEnabled(k != mine)
-                m.addMenu(sub_menu)
-            if mine:
-                m.addAction(f"Take out of {names[mine]}", lambda: app.set_login_group(login, ""))
-            m.addSeparator()
-            m.addAction("Delete login…", lambda: app.delete_login(login))
-        elif key[0] == "group" and key[1]:
-            m.addAction(f"Rename {names[key[1]]}…", lambda: self.rename_group(key[1]))
-            m.addAction(f"Ungroup its logins", lambda: app.rename_group(key[1], ""))
-        else:
-            return
-        m.exec(e.globalPosition().toPoint())
-
-    def new_group(self, login):
-        name = NameBox.ask(self.app, self.book, "New group",
-                           f"Put {(login.get('site') or '').strip() or 'this login'} in a new group called:",
-                           "e.g. Work, Shopping", "Make group")
-        if name:
-            self.app.set_login_group(login, name)
-
-    def rename_group(self, key):
-        old = group_names(self.app.vault["entries"]).get(key, "")
-        name = NameBox.ask(self.app, self.book, "Rename group", f"A new name for {old}:", "group name", "Rename",
-                           start=old)
-        if name:
-            self.app.rename_group(key, name)
-
-    def fold(self, key):
-        """Close a group's logins away under its heading, or open them again."""
-        if self.book.vault_search.strip():
-            return                                   # searching shows every match
-        closed = self.book.vault_closed
-        closed.symmetric_difference_update({key})
-        self.rebuild()
-        self.page.update()
-
-    def paint(self, p):
-        pg, T, f, app = self.page, self.T, self.f, self.app
-        pg.paint_header(p, "Passwords", "kept under lock and key", self.scroll)
-        pg.draw_rules(p, self.scroll)
-        fm = QFontMetricsF(f.hand)
-        if app.vault is None:
-            k, text, _ = self.lock_text()
-            if app.store.vault:
-                cx = (pg.x0 + pg.x1) / 2
-                paint_padlock(p, T, cx, pg.baseline(4), 1.15)
-                p.setFont(f.hand)
-                p.setPen(T.ink)
-                p.drawText(QRectF(pg.x0, pg.row_top(7), pg.x1 - pg.x0, pg.L), CENTER, "Locked")
-                p.setFont(f.hand_small)
-                p.setPen(T.pencil)
-                p.drawText(QRectF(pg.x0, pg.row_top(8), pg.x1 - pg.x0, pg.L), CENTER,
-                           f"it opens with {app.secret()}")
-            else:
-                p.setFont(f.hand)
-                p.setPen(T.ink)
-                for j, ln in enumerate(wrap_text(fm, "Keep your logins here: websites, usernames and passwords, "
-                                                     "with notes.", pg.x1 - pg.x0)):
-                    p.drawText(QPointF(pg.x0, pg.baseline(j)), ln)
-                p.setFont(f.hand_small)
-                p.setPen(T.pencil)
-                sfm = QFontMetricsF(f.hand_small)
-                for j, ln in enumerate(wrap_text(sfm, f"They're locked with {app.secret() if app.journal_pw() else 'a password or PIN'}"
-                                                      ", on top of the journal's own encryption, and open and lock along with "
-                                                      "your journal.",
-                                                 pg.x1 - pg.x0)):
-                    p.drawText(QPointF(pg.x0, pg.baseline(3 + j)), ln)
-            p.setFont(f.hand)
-            p.setPen(shade(T.red, .75) if self.hover == ("lock", None) else T.red)
-            r = self.items()[0][0]
-            p.drawText(QPointF(r.left(), pg.baseline(k)), text)
-            self.paint_gen(p)
-            return
-        self.paint_lock(p)
-        # search: a little magnifying glass
-        y0 = pg.baseline(0) - self.scroll
-        p.setPen(QPen(T.pencil, 1.6))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(pg.x0 + 7, y0 - 8), 6, 6)
-        p.drawLine(QPointF(pg.x0 + 11.5, y0 - 3.5), QPointF(pg.x0 + 16, y0 + 1))
-        p.setFont(f.hand)
-        p.setPen(shade(T.red, .75) if self.hover == ("add", None) else T.red)
-        p.drawText(QPointF(pg.x0, pg.baseline(1) - self.scroll), "+ add a login")
-        self.paint_gen(p)
-        sfm = QFontMetricsF(f.hand_small)
-        sel = self.book.vault_sel
-        if not self.entries:
-            p.setFont(f.hand_small)
-            p.setPen(T.pencil)
-            p.drawText(QPointF(pg.x0, pg.baseline(self.LIST_K) - self.scroll),
-                       "no matches" if self.book.vault_search.strip() else "nothing saved yet")
-        grouped = any(row[0] == "group" for row in self.rows)
-        head_in = 18 if grouped else 0                       # a group's name, after its arrow
-        indent = 34 if grouped else 0                        # ...and its logins, a little further in
-        d = getattr(self, "drag", None)
-        dragging = bool(d and d.get("on"))
-        if dragging and d.get("target") is not None:         # the group it'll go into
-            ks = [self.LIST_K + i for i, row in enumerate(self.rows)
-                  if (row[0] == "group" and row[1] == d["target"]) or (row[0] == "login" and group_key(row[1]) == d["target"])]
-            if ks:
-                box = QRectF(pg.x0 - 8, pg.row_top(min(ks)) - self.scroll + 3, pg.x1 - pg.x0 + 16,
-                             pg.row_top(max(ks) + 1) - pg.row_top(min(ks)) - 1)
-                p.setBrush(qc(T.select, 90))
-                p.setPen(QPen(T.red, 1.4, Qt.PenStyle.DashLine))
-                p.drawRoundedRect(box, 5, 5)
-        searching = bool(self.book.vault_search.strip())
-        for i, row in enumerate(self.rows):
-            k = self.LIST_K + i
-            y = pg.baseline(k) - self.scroll
-            if row[0] == "group":
-                _, key, name, count = row
-                hot = self.hover == ("group", key)
-                is_open = searching or key not in self.book.vault_closed
-                cx, cy = pg.x0 + 5, y - 7                # a little arrow: down when open, right when folded
-                tri = QPainterPath()
-                if is_open:
-                    tri.moveTo(cx - 5, cy - 3); tri.lineTo(cx + 5, cy - 3); tri.lineTo(cx, cy + 3.5)
-                else:
-                    tri.moveTo(cx - 3, cy - 5); tri.lineTo(cx - 3, cy + 5); tri.lineTo(cx + 3.5, cy)
-                tri.closeSubpath()
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(shade(T.red, .75) if hot else T.red if key else T.pencil)
-                p.drawPath(tri)
-                p.setFont(f.hand)
-                p.setPen(T.ink if key else T.pencil)
-                label = fm.elidedText(name, Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - 70)
-                p.drawText(QPointF(pg.x0 + head_in, y), label)
-                p.setFont(f.hand_small)
-                p.setPen(T.pencil)
-                p.drawText(QPointF(pg.x0 + head_in + fm.horizontalAdvance(label) + 10, y), str(count))
-                continue
-            e = row[1]
-            if e["id"] == sel or self.hover == ("login", e["id"]):
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(qc(T.select, 150 if e["id"] == sel else 70))
-                p.drawRoundedRect(QRectF(pg.x0 - 6 + indent, pg.row_top(k) - self.scroll + 4,
-                                         pg.x1 - pg.x0 + 12 - indent, pg.L - 2), 4, 4)
-            user = sfm.elidedText(e.get("user") or "", Qt.TextElideMode.ElideRight, (pg.x1 - pg.x0) * .42)
-            uw = sfm.horizontalAdvance(user)
-            p.setFont(f.hand)
-            p.setPen(T.ink if (e.get("site") or "").strip() else T.faint)
-            p.drawText(QPointF(pg.x0 + indent, y), fm.elidedText((e.get("site") or "").strip() or "untitled",
-                                                                 Qt.TextElideMode.ElideRight, pg.x1 - pg.x0 - uw - 16 - indent))
-            p.setFont(f.hand_small)
-            p.setPen(T.pencil)
-            p.drawText(QPointF(pg.x1 - uw, y), user)
-        if dragging and "pos" in d:                          # the login, held under the pointer
-            e = next((x for x in app.vault["entries"] if x["id"] == d["id"]), None)
-            if e:
-                label = (e.get("site") or "").strip() or "untitled"
-                w = fm.horizontalAdvance(label) + 24
-                r = QRectF(d["pos"].x() + 14, d["pos"].y() + 8, w, pg.L)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(0, 0, 0, 40))
-                p.drawRoundedRect(r.translated(2, 3), 5, 5)
-                p.setBrush(T.paper_light)
-                p.setPen(QPen(qc(T.ink, 110), 1))
-                p.drawRoundedRect(r, 5, 5)
-                p.setFont(f.hand)
-                p.setPen(T.ink)
-                p.drawText(r, CENTER, label)
-
-
-class PasswordDetailContent(Content):
-    """The right page of Passwords: the chosen login, ready to edit. What you change is kept aside (in
-    book.vault_draft, so it lasts while the page is redrawn) until **save changes**; **undo changes** drops it."""
-    FIELDS = (("site", "title", "e.g. gmail"), ("user", "username", "name or email"),
-              ("password", "password", ""), ("url", "website", "https://…"), ("group", "group", "e.g. Work, Shopping"))
-    ROWS = {"site": 0, "user": 1, "password": 2, "url": 4, "group": 5}
-    LABEL_W = 92
-    NOTES_K = 7
-
-    KEYS = ("site", "user", "password", "url", "group", "notes")
-    SAVE_K = 14
-
-    def setup(self):
-        app, pg = self.app, self.page
-        self.login = app.editing_login()
-        self.edits = {}
-        self.saver = None
-        if not self.login:
-            return
-        fm = QFontMetricsF(self.f.hand)
-        draft = self.draft()
-        val = lambda key: draft.get(key, self.login.get(key, "")) if draft else self.login.get(key, "")
-        for key, _, hint in self.FIELDS:
-            font = None
-            if key == "password":                    # every character plain: l, 1 and I look different
-                font = QFont("Consolas") if "Consolas" in QFontDatabase.families() else \
-                    QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-                font.setPointSizeF(15 * .82)
-            ed = PaperLineEdit(pg, app, val(key), hint, font=font)
-            ed.returnPressed.connect(self.save)                  # Enter saves, as well as **save changes**
-            if key == "password" and not self.book.vault_show:
-                ed.setEchoMode(QLineEdit.EchoMode.Password)
-            if key == "group":
-                self.offer_groups(ed)
-            ed.textChanged.connect(lambda text, key=key: self.changed(key, text))
-            x = pg.x0 + self.LABEL_W
-            w = pg.x1 - x - (fm.horizontalAdvance("copy") + 14 if key == "user" else 0)
-            ed.place(x, pg.baseline(self.ROWS[key]), w)
-            ed.show()
-            self.widgets.append(ed)
-            self.edits[key] = ed
-        notes = LinedTextEdit(pg, val("notes"), lambda text: self.changed("notes", text), "notes…")
-        notes.setGeometry(0, int(pg.row_top(self.NOTES_K)), pg.w, int(pg.row_top(self.NOTES_K + 6) - pg.row_top(self.NOTES_K)))
-        notes.show()
-        self.widgets.append(notes)
-        self.edits["notes"] = notes
-        self.saver = QShortcut(QKeySequence.StandardKey.Save, pg)       # Ctrl+S
-        self.saver.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.saver.activated.connect(self.save)
-
-    def teardown(self):
-        super().teardown()
-        if self.saver is not None:
-            self.saver.setEnabled(False)
-            self.saver.deleteLater()
-            self.saver = None
-
-    # -- changes, kept aside until they're saved
-    def draft(self):
-        d = self.book.vault_draft
-        return d["values"] if d and self.login and d["id"] == self.login["id"] else None
-
-    def is_new(self):
-        return bool(self.login) and self.app.vault is not None and self.login not in self.app.vault["entries"]
-
-    def value(self, key):
-        d = self.draft()
-        return d[key] if d and key in d else self.login.get(key, "")
-
-    @staticmethod
-    def same(key, a, b):
-        if key in ("group", "site", "user", "url"):
-            return (a or "").strip() == (b or "").strip()
-        return (a or "") == (b or "")
-
-    def dirty(self):
-        if not self.login:
-            return False
-        if self.is_new():
-            return True                                      # a new login isn't kept until it's saved
-        d = self.draft() or {}
-        return any(not self.same(k, v, self.login.get(k, "")) for k, v in d.items())
-
-    def changed(self, key, text):
-        if not self.login:
-            return
-        d = self.book.vault_draft
-        if not d or d["id"] != self.login["id"]:
-            d = self.book.vault_draft = {"id": self.login["id"], "values": {}}
-        d["values"][key] = text
-        if not self.dirty():
-            self.book.vault_draft = None                     # changed back to how it was
-        self.page.update()
-
-    def save(self):
-        """Keep what's changed (a new login joins the list)."""
-        if not self.login or self.app.vault is None:
-            return
-        new = self.is_new()
-        if not self.dirty():
-            return
-        d = self.draft() or {}
-        old = {k: self.login.get(k) for k in LOGIN_FIELDS}
-        for key in self.KEYS:
-            if key not in d:
-                continue
-            text = d[key]
-            if key in ("site", "user", "url"):
-                text = text.strip()
-            if key == "group":
-                text = text.strip()
-                if not text:
-                    self.login.pop("group", None)
-                    continue
-            self.login[key] = text
-        self.login["changed"] = dt.date.today().isoformat()
-        stamp_login(self.login, {} if new else old)
-        self.login["edited"] = login_stamp()
-        if new:
-            self.app.vault["entries"].append(self.login)
-            self.book.vault_new = None
-        self.book.vault_draft = None
-        self.app.vault_save()
-        left = self.book.left.content
-        if isinstance(left, PasswordListContent):
-            left.rebuild()
-            self.book.left.update()
-        self.page.update()
-        r = self.save_rect()
-        QToolTip.showText(self.page.mapToGlobal(r.bottomLeft().toPoint() if r else QPoint(0, 0)), "Saved", self.page)
-
-    def undo(self):
-        """Put it back as it was saved (a new login, not added after all)."""
-        self.book.vault_draft = None
-        if self.is_new():
-            self.book.vault_new = None
-            self.book.vault_sel = None
-        self.book.render_spread()
-
-    def save_rect(self):
-        """The **save changes** button, at the foot of the page (while there's something to save)."""
-        if not self.dirty():
-            return None
-        pg = self.page
-        fm = QFontMetricsF(self.f.hand)
-        w = fm.horizontalAdvance("save changes") + 30
-        y = pg.baseline(self.SAVE_K)
-        return QRectF(pg.x1 - w, y - fm.ascent() - 6, w, fm.height() + 10)
-
-    def offer_groups(self, ed):
-        """Typing in "group" offers the groups you already have, in a list drawn like the page."""
-        names = group_names(e for e in self.app.vault["entries"] if e is not self.login)
-        if not names:
-            return
-        comp = QCompleter(sorted(names.values(), key=str.lower), ed)
-        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        comp.setFilterMode(Qt.MatchFlag.MatchContains)
-        T, pop = self.T, comp.popup()
-        pop.setFont(self.f.hand)
-        pop.setStyleSheet(
-            f"QListView {{ background: {T.paper_light.name()}; color: {T.ink.name()}; border: 1px solid {qc(T.ink, 90).name(QColor.NameFormat.HexArgb)};"
-            f" border-radius: 4px; padding: 3px; outline: none; }}"
-            f" QListView::item {{ padding: 2px 6px; }}"
-            f" QListView::item:selected {{ background: {T.select.name()}; color: {T.ink.name()}; }}")
-        ed.setCompleter(comp)
-
-    def focus(self):
-        if "site" in self.edits:
-            self.edits["site"].setFocus()
-
-    def blank_lines(self):
-        """What the page says when no login's chosen, wrapped to the page."""
-        text = ("Choose a login on the left, or add one." if self.app.vault is not None else
-                "Each login keeps a title, a username, a password and notes. Copying a password puts it "
-                "on the clipboard for 30 seconds, then it's cleared, and it's kept out of "
-                + ("Windows' clipboard history." if IS_WIN else "clipboard history."))
-        return wrap_text(QFontMetricsF(self.f.hand_small), text, self.page.x1 - self.page.x0)
-
-    def links(self):
-        """[(row, x, text, key, action)]"""
-        if not self.login:
-            return [(len(self.blank_lines()) + 1, self.page.x0, "fill logins in your browser", "autofill",
-                     self.app.autofill_setup)]
-        pg, app = self.page, self.app
-        fm = QFontMetricsF(self.f.hand)
-        out, x = [], pg.x0 + self.LABEL_W
-        for text, key, action in ((("hide" if self.book.vault_show else "show"), "show", app.toggle_show_password),
-                                  ("copy", "copy_pw", lambda: app.copy_secret(self.value("password"), "Password")),
-                                  ("make a strong one", "gen", app.generate_for_login)):
-            out.append((3, x, text, key, action))
-            x += fm.horizontalAdvance(text) + 26
-        out.append((1, pg.x1 - fm.horizontalAdvance("copy"), "copy", "copy_user",
-                    lambda: app.copy_secret(self.value("user"), "Username")))
-        sr = self.save_rect()
-        if self.is_new():
-            out.append((self.SAVE_K, pg.x0, "don't add it", "undo", self.undo))
-        else:
-            out.append((self.SAVE_K, pg.x0, "delete this login", "delete", lambda: app.delete_login(self.login)))
-            if sr:
-                text = "undo changes"
-                out.append((self.SAVE_K, sr.left() - fm.horizontalAdvance(text) - 22, text, "undo", self.undo))
-        return out
-
-    def items(self):
-        pg = self.page
-        fm = QFontMetricsF(self.f.hand)
-        out = [(QRectF(x, pg.baseline(k) - fm.ascent(), fm.horizontalAdvance(text), fm.height()), ("link", key), action)
-               for k, x, text, key, action in self.links()]
-        sr = self.save_rect()
-        if sr:
-            out.append((sr, ("save", None), self.save))
-        return out
-
-    def paint(self, p):
-        pg, T, f = self.page, self.T, self.f
-        if not self.login:
-            pg.paint_header(p, "Your logins", "one place for all of them")
-            pg.draw_rules(p)
-            p.setFont(f.hand_small)
-            p.setPen(T.pencil)
-            sfm = QFontMetricsF(f.hand_small)
-            for j, ln in enumerate(self.blank_lines()):
-                p.drawText(QPointF(pg.x0, pg.baseline(j)), ln)
-            p.setFont(f.hand)
-            for k, x, text, key, _ in self.links():
-                p.setPen(shade(T.red, .75) if self.hover == ("link", key) else T.red)
-                p.drawText(QPointF(x, pg.baseline(k)), text)
-            return
-        site = (self.value("site") or "").strip()
-        changed = self.login.get("changed")
-        try:
-            d = dt.date.fromisoformat(changed)
-            sub = f"changed {d:%B} {d.day}, {d.year}"
-        except (TypeError, ValueError):
-            sub = "a new login"
-        if self.is_new():
-            sub = "a new login, not saved yet"
-        elif self.dirty():
-            sub = "changes not saved yet"
-        pg.paint_header(p, site or "New login", sub)
-        pg.draw_rules(p)
-        p.setFont(f.hand_small)
-        p.setPen(T.pencil)
-        for key, label, _ in self.FIELDS:
-            p.drawText(QPointF(pg.x0, pg.baseline(self.ROWS[key])), label)
-        p.drawText(QPointF(pg.x0, pg.baseline(self.NOTES_K - 1)), "notes")
-        p.setFont(f.hand)
-        for k, x, text, key, _ in self.links():
-            hot = self.hover == ("link", key)
-            p.setPen(shade(T.red, .75) if hot else T.red)
-            p.drawText(QPointF(x, pg.baseline(k)), text)
-        sr = self.save_rect()
-        if sr:                                          # a button, in the theme's red ink, like the boxes' Yes
-            hot = self.hover == ("save", None)
-            rad = 8 if T.cafe else 4
-            p.setPen(QPen(shade(T.red, .7), 1))
-            p.setBrush(shade(T.red, .88) if hot else T.red)
-            p.drawRoundedRect(sr, rad, rad)
-            p.setPen(QColor(T.paper_light))
-            p.drawText(sr, CENTER, "save changes")
-
-
 def paint_switch(p, T, r, v):
     """An on/off switch; v runs from 0 (off) to 1 (on) as it slides."""
     p.setPen(QPen(qc(T.ink, 170), 1.3))
@@ -5437,20 +4029,6 @@ class AboutContent(ScrollingRows):
                 ("links", [(("backup", "export"), "export a backup", app.export_backup),
                            (("backup", "import"), "import a backup", app.import_backup)]),
                 ("text", "a password-locked copy of everything, to keep safe", f.hand_small, T.pencil)]
-        if QTcpServer is not None:
-            out += [("text", "", f.hand, T.ink),
-                    ("text", "Your phone", f.hand, T.ink)]
-            phones = app.phone_list()
-            for ph in phones:
-                out.append(("text", ph.get("name") or "a phone", f.hand, T.ink))
-                out.append(("text", app.phone_seen(ph), f.hand_small, T.pencil))
-            if not phones:
-                out.append(("text", "its own copy of your logins, kept in step over your Wi-Fi", f.hand_small, T.pencil))
-            out.append(("links", [(("phone", "get"), "get the phone app", app.get_phone_app)]))
-            links = [(("phone", "pair"), "pair a phone", app.pair_phone)]
-            if phones:
-                links.append((("phone", "forget"), "forget a phone", app.forget_phone))
-            out.append(("links", links))
         return out
 
     def rows_items(self):
@@ -6208,12 +4786,6 @@ class BookWindow(QWidget):
         self.shop_archive = False   # To-Do: both pages showing the archived shopping lists
         self.shop_flash = None      # an archived shopping list just picked in Find
         self.todo_flash = None      # ...and the task just picked in Find, highlighted for a moment
-        self.vault_search = ""      # Passwords: what's typed in search, the login chosen, passwords shown
-        self.vault_closed = set()   # ...and the groups folded away
-        self.vault_sel = None
-        self.vault_show = False
-        self.vault_draft = None     # ...changes to the chosen login, not saved yet: {"id", "values"}
-        self.vault_new = None       # ...and a new login, before it's saved
         self.hover = None
         self.start = app.journal_start()
         self.spread = 0
@@ -6969,8 +5541,6 @@ class BookWindow(QWidget):
             return TodoContent(page) if left else DoneContent(page)
         if mode == "notes":
             return PadsContent(page) if left else NoteListContent(page)
-        if mode == "passwords":
-            return PasswordListContent(page) if left else PasswordDetailContent(page)
         return SettingsContent(page) if left else AboutContent(page)
 
     def journal_content(self, page, spread):
@@ -7133,8 +5703,6 @@ class BookWindow(QWidget):
             return
         if self.flipping or change is None:
             return
-        if self.mode == "passwords" and not self.app.login_leave_ok():
-            return                                      # (changes to a login: saved, dropped, or staying put)
         self.flipping = True
         ov = self.overlay
         to_left = self.side_turning(direction) == "right"
@@ -7319,11 +5887,7 @@ class BookWindow(QWidget):
             return
         order = [k for k, _ in SECTIONS]
         d = 1 if order.index(key) > order.index(self.mode) else -1
-        after = self.focus_default
-        if key == "passwords":
-            # once the page turn has fully finished: a box opened inside it would never fade in
-            after = lambda: (self.focus_default(), QTimer.singleShot(0, self.app.passwords_opened))
-        self.flip(d, lambda: (setattr(self, "mode", key), setattr(self, "shop_archive", False)), after=after)
+        self.flip(d, lambda: (setattr(self, "mode", key), setattr(self, "shop_archive", False)), after=self.focus_default)
 
     def go_today(self):
         target = self.today_spread()
@@ -7346,7 +5910,7 @@ class BookWindow(QWidget):
             if mine:
                 max(mine, key=lambda c: c.part).focus()     # where today's writing is up to
                 return
-        elif self.mode in ("todo", "passwords"):
+        elif self.mode == "todo":
             self.left.content.focus()
 
     def retheme(self):
@@ -8575,7 +7139,6 @@ class ConfirmBox(NotePaper, QDialog):
     Its buttons press in while held and act when let go; it's moved by its top, where the title is."""
     M, W, PAD = 18, 420, 30
     pressed = None          # the button being held down
-    room = {}               # a longer label a button must have room for (e.g. "Copied"), so it doesn't change size
 
     def __init__(self, app, parent, title, text, yes, no):
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -8630,7 +7193,7 @@ class ConfirmBox(NotePaper, QDialog):
         QTimer.singleShot(400, lambda: self.setWindowOpacity(1.0))   # never left invisible, whatever opened it
         self.raise_()
         self.activateWindow()
-        if IS_WIN:                                   # e.g. asked for from the browser: in front of it
+        if IS_WIN:                                   # e.g. asked for from the tray: in front of what's open
             try:
                 ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
             except Exception:
@@ -8648,7 +7211,7 @@ class ConfirmBox(NotePaper, QDialog):
         fm = QFontMetricsF(f.hand)
         out, x = [], r.right() - 24
         for key in [k for k in ("yes", "no") if k in self.labels]:   # right to left: the risky one at the far end
-            w = max(fm.horizontalAdvance(t) for t in (self.labels[key], self.room.get(key, ""))) + 34
+            w = fm.horizontalAdvance(self.labels[key]) + 34
             out.append((key, QRectF(x - w, r.bottom() - 58, w, 34)))
             x -= w + 12
         return out
@@ -8768,331 +7331,6 @@ class ConfirmBox(NotePaper, QDialog):
 
     def focusNextPrevChild(self, nxt):
         return False                                # let Tab switch between the two answers
-
-
-class PasswordMakerBox(ConfirmBox):
-    """The password maker: a strong password or passphrase to paste anywhere. A password's length (1 to 128) and
-    kinds of character, or a passphrase's number of words and what goes between them, are yours to choose,
-    and kept for next time."""
-    TAB_H, PW_H, INFO_H, LEN_H, OPT_H = 32, 112, 28, 44, 30
-
-    def __init__(self, app, parent):
-        super().__init__(app, parent, "Make a strong password",
-                         "Copy it to paste anywhere. It's cleared from the clipboard after 30 seconds.", "Copy", "Close")
-        self.opts = app.password_choices()
-        self.focus_key = "yes"
-        self.room = {"yes": "Copied"}
-        self.setModal(False)                           # the journal stays usable while it's open
-        self.dragging = False
-        self.password = ""
-        self.copies = 0
-        self.view = SecretView(self, app)
-        self.view.setGeometry(self.pw_rect().adjusted(12, 9, -12, -8).toRect())
-        self.new_password()
-
-    def extra_height(self):
-        return self.TAB_H + self.PW_H + self.INFO_H + self.LEN_H + 3 * self.OPT_H + 6
-
-    def phrase(self):
-        return self.opts["kind"] == "passphrase"
-
-    def new_password(self):
-        self.password = make_secret(self.opts)
-        if hasattr(self, "view"):
-            self.view.show_password(self.password, self.phrase())
-        self.app.keep_password_choices(self.opts)      # (kept as you go, for next time)
-        self.update()
-
-    # where things go
-    def area(self):
-        r = self.paper()
-        return r.left() + self.PAD, r.top() + self.body_top + self.text_h + 8, r.width() - 2 * self.PAD
-
-    def tab_rects(self):
-        x, y, _ = self.area()
-        fm = QFontMetricsF(self.app.fonts.hand)
-        out = []
-        for kind in ("password", "passphrase"):
-            w = fm.horizontalAdvance(kind)
-            out.append((kind, QRectF(x, y, w, self.TAB_H - 4)))
-            x += w + 26
-        return out
-
-    def pw_rect(self):
-        x, y, w = self.area()
-        return QRectF(x, y + self.TAB_H, w, self.PW_H)
-
-    def new_rect(self):
-        x, y, w = self.area()
-        tw = QFontMetricsF(self.app.fonts.hand_small).horizontalAdvance("make another")
-        return QRectF(x + w - tw, y + self.TAB_H + self.PW_H + 1, tw, self.INFO_H)
-
-    def len_top(self):
-        return self.area()[1] + self.TAB_H + self.PW_H + self.INFO_H
-
-    def span(self):
-        """What the slider sets, and from what to what."""
-        return ("words", PP_MIN, PP_MAX) if self.phrase() else ("length", 1, PW_MAX)
-
-    def track(self):
-        x, _, w = self.area()
-        return QRectF(x + 70, self.len_top() + self.LEN_H / 2 - 1, w - 70 - 56, 2)
-
-    def knob_x(self):
-        key, lo, hi = self.span()
-        t = self.track()
-        return t.left() + (self.opts[key] - lo) / (hi - lo) * t.width()
-
-    def opt_rects(self):
-        """The choices under the slider: [(key, label, rect)]."""
-        x, _, w = self.area()
-        top = self.len_top() + self.LEN_H
-        if self.phrase():
-            fm = QFontMetricsF(self.app.fonts.hand_small)
-            out = []
-            for row, (kind, choices) in enumerate((("case", PP_CASES), ("sep", PP_SEPS))):
-                cx = x + fm.horizontalAdvance("between words") + 14
-                for val, label in choices:
-                    cw = fm.horizontalAdvance(label) + 16
-                    out.append((f"{kind}:{val}", label, QRectF(cx, top + row * self.OPT_H + 3, cw, self.OPT_H - 6)))
-                    cx += cw + 5
-            return out
-        out = []
-        for i, (key, label, _) in enumerate(PW_SETS):
-            col, row = (i % 2, i // 2) if i < 4 else (0, 2)
-            out.append(("opt:" + key, label,
-                        QRectF(x + col * w / 2, top + row * self.OPT_H, w / 2 if i < 4 else w, self.OPT_H)))
-        return out
-
-    def hits(self):
-        t = self.track()
-        out = [("kind:" + k, r) for k, r in self.tab_rects()]
-        out += [("new", self.new_rect()), ("track", QRectF(t.left() - 10, t.top() - 14, t.width() + 20, 30))]
-        return out + [(key, r) for key, _, r in self.opt_rects()]
-
-    def button_at(self, pos):
-        return super().button_at(pos) or next((k for k, r in self.hits() if r.contains(pos)), None)
-
-    # changing it
-    def set_count(self, n):
-        key, lo, hi = self.span()
-        n = max(lo, min(hi, int(n)))
-        if n != self.opts[key]:
-            self.opts[key] = n
-            self.new_password()
-
-    def count_at(self, x):
-        key, lo, hi = self.span()
-        t = self.track()
-        self.set_count(round(lo + (x - t.left()) / t.width() * (hi - lo)))
-
-    def toggle(self, key):
-        on = not self.opts[key]
-        if not on and key in [k for k, _, _ in PW_SETS] and sum(bool(self.opts[k]) for k, _, _ in PW_SETS) == 1:
-            QToolTip.showText(QCursor.pos(), "It needs at least one kind of character.", self)
-            return
-        self.opts[key] = on
-        self.new_password()
-
-    def pick(self, key):
-        if key == "new":
-            self.new_password()
-        elif key.startswith("kind:"):
-            if self.opts["kind"] != key[5:]:
-                self.opts["kind"] = key[5:]
-                self.new_password()
-        elif key.startswith("opt:"):
-            self.toggle(key[4:])
-        elif key.startswith(("sep:", "case:")):
-            kind, val = key.split(":", 1)
-            self.opts[kind] = val
-            self.new_password()
-
-    def copy(self, text=None):
-        """Copy it (or the part picked out), and stay open: the button says so for a moment."""
-        self.app.copy_secret(text or self.password, "Password", tip=False)
-        self.copies += 1
-        self.labels["yes"] = "Copied"
-        self.update()
-        n = self.copies
-        QTimer.singleShot(1800, lambda: self.copied_done(n))
-
-    def copied_done(self, n):
-        if n == self.copies:
-            self.labels["yes"] = "Copy"
-            self.update()
-
-    def press_button(self, key):
-        if key == "yes":
-            self.copy()
-        else:
-            super().press_button(key)
-
-    def mousePressEvent(self, e):
-        key = self.button_at(e.position())
-        if key == "track":
-            self.dragging = True
-            self.count_at(e.position().x())
-        elif key and key not in ("yes", "no"):
-            self.pick(key)
-        else:
-            super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        if self.dragging:
-            self.count_at(e.position().x())
-            return
-        super().mouseMoveEvent(e)
-
-    def mouseDoubleClickEvent(self, e):
-        key = self.button_at(e.position())
-        if key and key not in ("yes", "no", "track"):
-            self.pick(key)                           # two quick clicks: each one counts (two choices, or two new ones)
-
-    def mouseReleaseEvent(self, e):
-        self.dragging = False
-        super().mouseReleaseEvent(e)
-
-    def wheelEvent(self, e):
-        d = e.angleDelta().y()
-        if d:
-            self.set_count(self.opts[self.span()[0]] + (1 if d > 0 else -1))
-
-    def keyPressEvent(self, e):
-        k, n = e.key(), self.opts[self.span()[0]]
-        if e.matches(QKeySequence.StandardKey.Copy):    # Ctrl+C: the part picked out, or all of it
-            self.copy(self.view.selected())
-        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Down, Qt.Key.Key_Minus):
-            self.set_count(n - 1)
-        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-            self.set_count(n + 1)
-        elif k in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
-            self.set_count(n + (8 if k == Qt.Key.Key_PageUp else -8))
-        else:
-            super().keyPressEvent(e)
-
-    @staticmethod
-    def strength(bits):
-        return "weak" if bits < 50 else "fair" if bits < 70 else "strong" if bits < 100 else "very strong"
-
-    def paint_extra(self, p, r):
-        T, f = self.app.T, self.app.fonts
-        LEFT_MID = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        RIGHT_MID = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        # password or passphrase
-        p.setFont(f.hand)
-        for kind, tr in self.tab_rects():
-            on, hot = self.opts["kind"] == kind, self.hover == "kind:" + kind
-            p.setPen(T.ink if on else (qc(T.ink, 190) if hot else T.pencil))
-            p.drawText(tr, LEFT_MID, kind)
-            if on:
-                p.setPen(QPen(T.red, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                p.drawLine(QPointF(tr.left(), tr.bottom() - 1), QPointF(tr.right(), tr.bottom() - 1))
-        # the password itself, in letters that can't be mistaken for each other
-        pr = self.pw_rect()
-        p.setPen(QPen(qc(T.ink, 70), 1))
-        p.setBrush(qc(QColor(T.paper_light), 200))
-        p.drawRoundedRect(pr, 6, 6)
-        nr = self.new_rect()
-        p.setFont(f.hand_small)
-        bits = secret_bits(self.opts)
-        p.setPen(T.pencil)
-        p.drawText(QRectF(pr.left(), nr.top(), nr.left() - pr.left() - 10, nr.height()), LEFT_MID,
-                   f"{self.strength(bits)}: about {round(bits)} bits")
-        p.setPen(shade(T.red, .75) if self.hover == "new" else T.red)
-        p.drawText(nr, RIGHT_MID, "make another")
-        # how long: a slider, and the number
-        x, _, w = self.area()
-        y = self.len_top()
-        key, lo, hi = self.span()
-        p.setPen(T.pencil)
-        p.drawText(QRectF(x, y, 70, self.LEN_H), LEFT_MID, key)
-        t = self.track()
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(qc(T.ink, 45))
-        p.drawRoundedRect(t, 1, 1)
-        kx = self.knob_x()
-        p.setBrush(T.red)
-        p.drawRoundedRect(QRectF(t.left(), t.top(), kx - t.left(), t.height()), 1, 1)
-        hot = self.dragging or self.hover == "track"
-        p.setBrush(shade(T.red, .8) if hot else T.red)
-        p.setPen(QPen(QColor(T.paper_light), 1.5))
-        p.drawEllipse(QPointF(kx, t.center().y()), 8 if hot else 7, 8 if hot else 7)
-        p.setFont(f.hand)
-        p.setPen(T.ink)
-        p.drawText(QRectF(t.right() + 12, y, x + w - t.right() - 12, self.LEN_H), RIGHT_MID, str(self.opts[key]))
-        # the choices
-        p.setFont(f.hand_small)
-        if self.phrase():
-            p.setPen(T.pencil)
-            p.drawText(QRectF(x, y + self.LEN_H, 200, self.OPT_H), LEFT_MID, "case")
-            p.drawText(QRectF(x, y + self.LEN_H + self.OPT_H, 200, self.OPT_H), LEFT_MID, "between words")
-        for key, label, rr in self.opt_rects():
-            hot = self.hover == key
-            if key.startswith(("sep:", "case:")):
-                kind, val = key.split(":", 1)
-                on = self.opts[kind] == val
-                p.setPen(QPen(T.red if on else qc(T.ink, 150 if hot else 90), 1.3 if on else 1))
-                p.setBrush(qc(T.red, 30) if on else (qc(T.ink, 18) if hot else Qt.BrushStyle.NoBrush))
-                p.drawRoundedRect(rr, 5, 5)
-                p.setPen(T.ink if on else T.pencil)
-                p.drawText(rr, CENTER, label)
-                continue
-            on = self.opts[key[4:]]
-            b = QRectF(rr.left(), rr.center().y() - 8, 16, 16)
-            p.setPen(QPen(qc(T.ink, 170 if hot else 120), 1.3))
-            p.setBrush(qc(T.ink, 18) if hot else Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(b, 3, 3)
-            if on:
-                tick = QPainterPath(QPointF(b.left() + 3.5, b.center().y()))
-                tick.lineTo(b.left() + 7, b.bottom() - 3.5)
-                tick.lineTo(b.right() - 2.5, b.top() + 3)
-                p.setPen(QPen(T.red, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawPath(tick)
-            p.setPen(T.ink if on else T.pencil)
-            p.drawText(QRectF(b.right() + 9, rr.top(), rr.width() - 26, rr.height()), LEFT_MID, label)
-
-
-class QrBox(ConfirmBox):
-    """A box with a QR code for your phone to scan, under a few words."""
-    W = 440
-
-    def __init__(self, app, parent, title, words, text, no="Close"):
-        self.qr = qr_matrix(text.encode("utf-8"))
-        super().__init__(app, parent, title, words, None, no)
-
-    def extra_height(self):
-        return 250
-
-    def paint_extra(self, p, r):
-        n = len(self.qr) + 8                       # (with a quiet border)
-        side = 232
-        cell = side / n
-        box = QRectF(r.center().x() - side / 2, r.top() + self.body_top + self.text_h + 14, side, side)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#ffffff"))
-        p.drawRoundedRect(box, 6, 6)
-        p.setBrush(QColor("#111111"))
-        for y, row in enumerate(self.qr):
-            for x, v in enumerate(row):
-                if v:
-                    p.drawRect(QRectF(box.left() + (x + 4) * cell, box.top() + (y + 4) * cell, cell + .3, cell + .3))
-
-
-class PairBox(QrBox):
-    """Pairing a phone: a QR code for the My Journal app on it to scan."""
-
-    def __init__(self, app, parent, text):
-        self.paired_name = None
-        super().__init__(app, parent, "Pair your phone",
-                         "In the My Journal app on your phone, tap Pair with your PC and scan this. "
-                         "Your phone needs to be on the same Wi-Fi as this PC. (No app on it yet? Close this and "
-                         "choose get the phone app.)", text, "Cancel")
-
-    def paired(self, name):
-        self.paired_name = name
-        self.accept()
 
 
 class ChoiceBox(ConfirmBox):
@@ -9634,23 +7872,6 @@ class TodoFindBox(FindBox):
         return search_todos(self.app, text)
 
 
-class NameBox(PasswordBox):
-    """One line to type a name into (a new group's), letters showing."""
-
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        for ed in self.fields:
-            ed.setEchoMode(QLineEdit.EchoMode.Normal)
-
-    @classmethod
-    def ask(cls, app, parent, title, text, hint, yes, start=""):
-        def check(values):
-            return None if values[0].strip() else "Type a name first."
-        box = cls(app, parent, title, text, [hint], check, yes)
-        box.fields[0].setText(start)
-        box.fields[0].selectAll()
-        return box.values[0].strip() if box.exec() == QDialog.DialogCode.Accepted else None
-
 class IdleWatch(QObject):
     """Notes when you last typed, clicked, scrolled or moved the mouse anywhere in the app (for the idle lock)."""
     INPUT = {QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Wheel,
@@ -9866,9 +8087,8 @@ class App:
             self.settings["lock_minimize"] = self.settings["lock_close"] = False
             self.settings["lock_idle"] = 0
         self.book_locked = False                     # asks for the password before the book opens again
-        self.vault = None                            # Passwords, while unlocked: {key, salt, entries}
-        self.copied = None                           # what we put on the clipboard, to clear it again
         self.asking = False
+        self.asked_logins = False                    # (see ask_old_logins)
         self.sticky = {}
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
@@ -9883,7 +8103,6 @@ class App:
             self.book.show()
         else:
             self.book_locked = self.locks("close")  # (waiting in the tray, as if it had been closed)
-        self.vault_open(typed)                       # Passwords open with the journal: no second password
         self.last_input = time.monotonic()           # when you last typed, clicked or moved the mouse in the app
         self.idle_watch = IdleWatch(self)
         qapp.installEventFilter(self.idle_watch)
@@ -9900,8 +8119,10 @@ class App:
         sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
         sc.activated.connect(self.new_note)
         QTimer.singleShot(200, self.book.focus_default)
-        self.autofill_start()
-        self.phone_start()
+        helper = os.path.join(here, "autofill")      # (from when a browser extension could fill in logins)
+        if os.path.isdir(helper) and not os.environ.get("JOURNAL_DATA"):
+            forget_browser_helper(helper)
+        QTimer.singleShot(900, self.ask_old_logins)
         self.place_timer = QTimer()                  # notice the drive coming and going, and edits from other PCs
         self.place_timer.setInterval(3000)
         self.place_timer.timeout.connect(self.poll_place)
@@ -9944,23 +8165,6 @@ class App:
         self.book.retheme()
         for sn in self.sticky.values():
             sn.apply_theme()
-        self.retheme_maker()
-
-    def retheme_maker(self):
-        """The password maker, if it's open, in the new theme: made again where it was, with the same password
-        (its size and fonts come from the theme)."""
-        old = getattr(self, "maker_box", None)
-        if old is None or not old.isVisible():
-            return
-        pos, opts, pw = old.pos(), dict(old.opts), old.password
-        old.reject()
-        self.maker_box = box = PasswordMakerBox(self, self.book)
-        box.opts = opts
-        box.password = pw
-        box.view.show_password(pw, box.phrase())
-        box.finished.connect(lambda _: self.keep_password_choices(box.opts))
-        box.show()
-        box.move(pos)
 
     def toggle_setting(self, key):
         if key == "ask_password":
@@ -9984,7 +8188,7 @@ class App:
         self.book.right.update()
         return self.settings[key]
 
-    # -- your journal's password: one password for start-up, the folder and Passwords. Or a 4-digit PIN, if you'd
+    # -- your journal's password: one password for start-up, the locks and the folder. Or a 4-digit PIN, if you'd
     #    rather: it's one or the other, and opens the same things ("password" below can be either)
     @property
     def pin(self):
@@ -10077,8 +8281,8 @@ class App:
     def open_with(self, pin):
         """Settings: a password, or a PIN? Chosen now, if there isn't one yet; or changed from one to the other."""
         if not self.journal_pw():
-            if self.ask_journal_pw("What should it open with?", "This is for when your journal's locked, for your "
-                                   "Passwords, and for keeping it in a folder.", "Keep it", pin=pin):
+            if self.ask_journal_pw("What should it open with?", "This is for when your journal's locked, and for "
+                                   "keeping it in a folder.", "Keep it", pin=pin):
                 self.save_now()
                 self.book.right.update()
         elif pin != self.pin:
@@ -10097,8 +8301,8 @@ class App:
                             "password too. Try again once it's connected.")
             return
 
-        text = ("The new one is for everything that asks: starting My Journal, your folder and Passwords. It can't be "
-                "recovered if you forget it.")
+        text = ("The new one is for everything that asks: starting My Journal, opening the book when it's locked, and your "
+                "folder. It can't be recovered if you forget it.")
         if st.place:
             text += (" Your other PCs will ask for it too. In a folder, a PIN is easy to work out for anyone who gets hold "
                      "of the file, so a password is much safer.")
@@ -10107,24 +8311,11 @@ class App:
                                 text, "Change", pin=pin, now="PIN" if had else "password", check=self.is_it)
         if not vals:
             return
-        old, new = vals[0], vals[1]
+        new = vals[1]
         pin = is_pin(new)
-        if st.vault:                                 # Passwords: open with the old one, lock with the new
-            raw = base64.b64decode(st.vault)
-            try:
-                entries = Vault.open_with_key(raw, Vault.key_for(raw, old))
-            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-                entries = None                       # still on a separate password from an earlier version
-            if entries is not None:
-                vkey, vsalt = Vault.new_key(new)
-                st.vault = base64.b64encode(Vault.seal(entries, vkey, vsalt)).decode()
-                st.vault_key = base64.b64encode(vkey).decode()
-                if self.vault is not None:
-                    self.vault.update(key=vkey, salt=vsalt, entries=entries)
         key, salt = Vault.new_key(new)
         self.remember_journal_pw(salt, key, pin)
         self.wrong_pins.forget()
-        self.menu_passes.clear()                     # the browser's menu asks for the new one
         if st.pw_key:
             st.pw_key, st.pw_salt, st.pw_pin = key, salt, pin
         if st.place:
@@ -10571,6 +8762,8 @@ class App:
             return
         self.use_backup(data)
         ConfirmBox.tell(self, self.book, "Backup imported", "Your journal, to-dos and sticky notes are back.")
+        self.asked_logins = False                    # (one from when it kept logins can bring them back)
+        self.ask_old_logins()
 
     def use_backup(self, data):
         self.store.use_shared(data)          # keeps this PC's own settings (window place, Start with Windows)
@@ -10579,7 +8772,6 @@ class App:
 
     def refresh_all(self):
         """Redraw everything after the journal was replaced (imported, or changed on another PC)."""
-        self.vault_reload()
         for sn in list(self.sticky.values()):          # close the old notes, without changing them
             sn.hide()
             sn.deleteLater()
@@ -10591,209 +8783,7 @@ class App:
             if note.get("visible"):
                 self.sticky[note["id"]] = sn = StickyNote(self, note)
                 sn.show()
-
-    # -- passwords
-    def passwords_opened(self):
-        if self.store.vault and self.vault is None and not self.vault_open():
-            self.vault_unlock()          # (only once, the first time on this PC: its key isn't kept here yet)
-
-    def keep_vault_key(self, key):
-        """Keep the key that opens Passwords inside the journal (encrypted with it), so they open with it."""
-        kept = base64.b64encode(key).decode()
-        if self.store.vault_key != kept:
-            self.store.vault_key = kept
-            self.schedule_save()
-
-    def vault_open(self, password=None):
-        """Open Passwords along with the journal, without asking: with the key kept in the journal, or the
-        journal's password just typed. Not while the book's locked. True if they're open."""
-        if self.vault is not None:
-            return True
-        st = self.store
-        if not st.vault or self.book_locked:
-            return False
-        try:
-            raw = base64.b64decode(st.vault)
-            head = Vault.backup_info(raw)
-        except (ValueError, KeyError, TypeError):
-            return False
-        keys = []
-        if st.vault_key:
-            try:
-                keys.append(base64.b64decode(st.vault_key))
-            except ValueError:
-                pass
-        if password:
-            try:
-                keys.append(Vault.key_for(raw, password))
-            except (BadPassword, ValueError, KeyError, TypeError):
-                pass
-        for key in keys:
-            try:
-                entries = Vault.open_with_key(raw, key)
-            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-                continue
-            self.vault = {"key": key, "salt": base64.b64decode(head["salt"]), "entries": entries}
-            self.keep_vault_key(key)
-            if self.book.mode == "passwords":
-                self.book.render_spread()
-            return True
-        return False
-
-    def vault_setup(self):
-        pw = self.ask_journal_pw("Set up Passwords", f"Your saved logins are locked with {self.secret()}, and open whenever "
-                                 "your journal does." if self.journal_pw() else "Your saved logins are locked with your "
-                                 "journal, and open whenever it does.", "Set up")
-        if not pw:
-            return
-        key, salt = Vault.new_key(pw)              # its own salt: the key only comes from typing the password
-        self.vault = {"key": key, "salt": salt, "entries": []}
-        self.vault_save()
-        self.save_now()
-        return True
-        self.book.render_spread()
-        self.book.focus_default()
-
-    def vault_unlock(self, why=None):
-        if not self.store.vault:
-            return self.vault_setup()
-        raw = base64.b64decode(self.store.vault)
-        got = {}
-
-        def check(pw):
-            has_pw = self.journal_pw() is not None
-            if has_pw and not self.is_journal_pw(pw):
-                return False
-            try:
-                key = Vault.key_for(raw, pw)
-                got["entries"], got["key"] = Vault.open_with_key(raw, key), key
-            except BadPassword:
-                if not has_pw:
-                    return "That password doesn't open your passwords."
-                got["older"] = True        # locked with a password of their own, by an earlier version
-            except (ValueError, KeyError, TypeError, zlib.error):
-                return "Your saved passwords are damaged."
-            got["pw"] = pw
-        if self.ask_secret(self.book, "Open your passwords", (why + " " if why else "") + "Type {it} to open them.", check,
-                           yes="Open") is None:
-            return
-        if got.get("older"):
-            def check_old(v):
-                try:
-                    got["entries"] = Vault.open_with_key(raw, Vault.key_for(raw, v[0]))
-                except BadPassword:
-                    return "That password doesn't open them."
-                except (ValueError, KeyError, TypeError, zlib.error):
-                    return "Your saved passwords are damaged."
-            if not PasswordBox.get(self, self.book, "One more time",
-                                   "Your logins are still locked with the separate password you chose for Passwords. "
-                                   f"Type that one once, and from now on they'll open with {self.secret()}.",
-                                   ["the Passwords password"], check_old, yes="Open"):
-                return
-            got["key"], salt = Vault.new_key(got["pw"])
-            self.vault = {"key": got["key"], "salt": salt, "entries": got["entries"]}
-            self.vault_save()
-        else:
-            head = Vault.backup_info(raw)
-            self.vault = {"key": got["key"], "salt": base64.b64decode(head["salt"]), "entries": got["entries"]}
-            if self.journal_pw() is None:              # set up before the journal had a password: now it has
-                key, salt = Vault.new_key(got["pw"])
-                self.remember_journal_pw(salt, key, is_pin(got["pw"]))
-                self.schedule_save()
-            self.keep_vault_key(got["key"])              # from now on they open with the journal
-            sites = sorted({Autofill.tag(Autofill.base(h)) for e in got["entries"] for h in Autofill.login_hosts(e)})
-            if sites != self.store.vault_sites:         # logins saved before autofill: note their sites
-                self.store.vault_sites = sites
-                self.schedule_save()
-        self.book.vault_show = False
-        if self.book.mode == "passwords":
-            self.book.render_spread()
-            self.book.focus_default()
-        return True
-
-    def vault_lock(self):
-        if self.vault is None:
-            return
-        self.vault = None
-        self.book.vault_show = False
-        self.book.vault_search = ""
-        self.book.vault_draft = self.book.vault_new = None     # (changes not saved go with the lock)
-        self.clear_copied()
-        if self.book.mode == "passwords":
-            self.book.render_spread()
-
-    def vault_save(self):
-        v = self.vault
-        self.store.vault = base64.b64encode(Vault.seal(v["entries"], v["key"], v["salt"])).decode()
-        self.store.vault_key = base64.b64encode(v["key"]).decode()
-        self.store.vault_sites = sorted({Autofill.tag(Autofill.base(h)) for e in v["entries"] for h in Autofill.login_hosts(e)})
-        self.schedule_save()
-
-    def vault_reload(self):
-        """After the journal was replaced: open its logins with the same key, or lock."""
-        if self.vault is None:
-            return
-        try:
-            raw = base64.b64decode(self.store.vault or "")
-            self.vault["entries"] = Vault.open_with_key(raw, self.vault["key"])
-            self.vault["salt"] = base64.b64decode(Vault.backup_info(raw)["salt"])
-        except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-            self.vault = None
-            self.vault_open()
-
-    def selected_login(self):
-        if self.vault is None:
-            return None
-        return next((e for e in self.vault["entries"] if e["id"] == self.book.vault_sel), None)
-
-    def editing_login(self):
-        """The login on the right-hand page: a saved one, or a new one not saved yet."""
-        if self.vault is None:
-            return None
-        new = self.book.vault_new
-        if new and new["id"] == self.book.vault_sel:
-            return new
-        return self.selected_login()
-
-    def login_leave_ok(self):
-        """Before going from a login with changes not saved: save them, drop them, or stay (False)."""
-        c = self.book.right.content
-        if self.vault is None or not isinstance(c, PasswordDetailContent) or not c.dirty():
-            return True
-        name = (c.value("site") or "").strip()
-        new = c.is_new()
-        box = ChoiceBox(self, self.book, "Save this login?" if new else "Save your changes?",
-                        (f"{name or 'This new login'} isn't saved yet." if new else
-                         f"You've changed {name or 'this login'}, and it isn't saved yet."),
-                        [("save", "Save"), ("drop", "Don't add it" if new else "Don't save")], no="Cancel")
-        box.exec()
-        if box.choice == "save":
-            c.save()
-        elif box.choice == "drop":
-            self.book.vault_draft = self.book.vault_new = None
-        else:
-            return False
-        return True
-
-    def select_login(self, e):
-        if e["id"] == self.book.vault_sel:
-            return
-        if not self.login_leave_ok():
-            return
-        self.book.vault_sel = e["id"]
-        self.book.vault_show = False
-        self.book.vault_draft = self.book.vault_new = None
-        self.book.right.set_content(self.book.content_for(self.book.right))   # (the list keeps its scroll)
-        self.book.left.update()
-
-    def add_login(self):
-        if not self.login_leave_ok():
-            return
-        e = {"id": new_id(), "site": "", "user": "", "password": self.login_password(), "url": "", "notes": ""}
-        self.book.vault_new, self.book.vault_draft = e, None      # (on the list once it's saved)
-        self.book.vault_sel, self.book.vault_search, self.book.vault_show = e["id"], "", False
-        self.book.render_spread()
-        self.book.right.content.focus()
+        QTimer.singleShot(400, self.ask_old_logins)
 
     def open_find(self):
         """Find in your journal (Ctrl+F), then turn to what's picked."""
@@ -10810,126 +8800,6 @@ class App:
         box = FindBox(self, self.book)
         if box.exec() == QDialog.DialogCode.Accepted and box.chosen:
             self.book.go_to(box.chosen["date"], box.chosen.get("sel"), box.chosen.get("part"))
-
-    def set_login_group(self, e, name):
-        """Put a login in a group ("" takes it out of its group)."""
-        name = (name or "").strip()
-        old = {"group": e.get("group")}
-        if name:
-            e["group"] = name
-            self.book.vault_closed.discard(name.casefold())     # open, so you see it land
-        else:
-            e.pop("group", None)
-        stamp_login(e, dict(e, **old))
-        e["edited"] = login_stamp()
-        self.vault_save()
-        if self.book.vault_sel == e["id"]:
-            self.book.right.set_content(self.book.content_for(self.book.right))
-        left = self.book.left.content
-        if isinstance(left, PasswordListContent):
-            left.rebuild()
-        self.book.left.update()
-
-    def rename_group(self, key, name):
-        """Every login in a group, moved to another name ("" ungroups them)."""
-        for e in self.vault["entries"]:
-            if group_key(e) == key:
-                old = dict(e)
-                if name.strip():
-                    e["group"] = name.strip()
-                else:
-                    e.pop("group", None)
-                stamp_login(e, old)
-                e["edited"] = login_stamp()
-        self.book.vault_closed.discard(key)
-        self.vault_save()
-        self.book.render_spread()
-
-    def delete_login(self, e):
-        name = (e.get("site") or "").strip() or "This login"
-        if not ConfirmBox.ask(self, self.book, "Delete this login?",
-                              f"{name} and its password will be removed. This can't be undone.",
-                              yes="Delete", no="Keep it"):
-            return
-        self.vault["entries"].remove(e)
-        self.store.vault_gone[e["id"]] = login_stamp()
-        self.book.vault_sel = self.book.vault_draft = None
-        self.vault_save()
-        self.book.render_spread()
-
-    def toggle_show_password(self):
-        self.book.vault_show = not self.book.vault_show
-        ed = getattr(self.book.right.content, "edits", {}).get("password")
-        if ed:
-            ed.setEchoMode(QLineEdit.EchoMode.Normal if self.book.vault_show else QLineEdit.EchoMode.Password)
-        self.book.right.update()
-
-    def generate_for_login(self):
-        ed = getattr(self.book.right.content, "edits", {}).get("password")
-        if not ed:
-            return
-        if ed.text() and not ConfirmBox.ask(self, self.book, "Replace this password?",
-                                            "A new, strong password will replace the one saved here. Change it on "
-                                            "the website too, or you won't be able to sign in.",
-                                            yes="Replace", no="Cancel"):
-            return
-        ed.setText(self.login_password())             # (kept only when you save changes: undo changes puts it back)
-        if not self.book.vault_show:
-            self.toggle_show_password()
-
-    def password_choices(self):
-        return password_options(self.settings.get("password_maker"))
-
-    def login_password(self):
-        """A new login's password (and "make a strong one"): always a password, not a passphrase, with the
-        password maker's kinds of character, and never shorter than 12 (20 if the maker's set shorter)."""
-        o = dict(self.password_choices(), kind="password")
-        if o["length"] < 12:
-            o["length"] = 20
-        return make_secret(o)
-
-    def keep_password_choices(self, opts):
-        opts = password_options(opts)
-        if opts != self.password_choices():
-            self.settings["password_maker"] = opts
-            self.schedule_save()
-        return opts
-
-    def copy_strong_password(self):
-        """The password maker: a strong password or passphrase, its length and kinds of character as you like,
-        to copy. It sits alongside the book (which still works) until it's closed; opening it again brings it up."""
-        box = getattr(self, "maker_box", None)
-        if box is not None and box.isVisible():
-            box.raise_()
-            box.activateWindow()
-            return
-        self.maker_box = box = PasswordMakerBox(self, self.book)
-        box.finished.connect(lambda _: self.keep_password_choices(box.opts))
-        box.show()
-
-    def close_maker(self):
-        box = getattr(self, "maker_box", None)
-        if box is not None and box.isVisible():
-            box.reject()
-
-    def copy_secret(self, text, what, tip=True):
-        if not text:
-            if tip:
-                QToolTip.showText(QCursor.pos(), "Nothing to copy", self.book)
-            return
-        QGuiApplication.clipboard().setMimeData(secret_mime(text))
-        self.copied = text
-        QTimer.singleShot(30000, lambda: self.clear_copied(text))
-        if tip:
-            QToolTip.showText(QCursor.pos(), f"{what} copied. It's cleared from the clipboard in 30 seconds.", self.book)
-
-    def clear_copied(self, text=None):
-        if self.copied is None or (text is not None and text != self.copied):
-            return
-        cb = QGuiApplication.clipboard()
-        if cb.text() == self.copied:
-            cb.clear()
-        self.copied = None
 
     # -- sticky notes
     def default_note_position(self):
@@ -11049,22 +8919,18 @@ class App:
             self.show_main()
 
     def lock_now(self):
-        """Lock the whole journal now (Passwords too): it opens again with your journal's password."""
+        """Lock the journal now: it opens again with your journal's password."""
         if self.book_locked or self.asking or QApplication.activeModalWidget():
             return
         if not self.journal_pw() and not self.ask_journal_pw(
                 "Lock your journal?", "It'll ask for your password or PIN before it opens again.", "Lock"):
             return
-        if not self.login_leave_ok():                # changes to a login: saved, dropped, or not locking yet
-            return
         if self.tray is not None:
             self.tuck_away(True)                     # into the tray, locked
         else:                                        # no tray to wait in: it asks straight away
-            self.close_maker()
             self.save_now()
             self.book.hide()
             self.book_locked = True
-            self.vault_lock()
             QTimer.singleShot(0, self.show_main)
 
     # -- windows
@@ -11086,7 +8952,6 @@ class App:
             self.tuck_away(True)
         else:
             self.book_locked = True                  # already in the tray: it opens with the password now
-            self.vault_lock()
 
     def show_main(self):
         if self.book_locked and not self.book.isVisible():
@@ -11105,7 +8970,6 @@ class App:
             if typed is None:
                 return
             self.book_locked = False
-            self.vault_open(typed)                   # and Passwords with it
         was_hidden = not self.book.isVisible()
         self.book.showNormal()
         self.book.raise_()
@@ -11116,6 +8980,76 @@ class App:
                 self.book.render_spread()
             QTimer.singleShot(60, self.book.focus_default)
         self.shown_on = dt.date.today()
+        QTimer.singleShot(400, self.ask_old_logins)
+
+    def ask_old_logins(self):
+        """My Journal had a Passwords page until 1.3.11. Logins still here from then aren't thrown away without asking:
+        delete them, or save them to a file for another password app first? (Until you've said, they stay put.)"""
+        st, book = self.store, self.book
+        if not st.old_logins or self.asked_logins or self.asking or self.waiting_for_password() or not book.isVisible() \
+                or QApplication.activeModalWidget():
+            return
+        if book.flipping or Beat.busy():             # (a page is turning: once it's down)
+            QTimer.singleShot(300, self.ask_old_logins)
+            return
+        self.asked_logins = True                     # (once each time My Journal's started)
+        logins = st.read_old_logins()
+        if logins == []:                             # (it was set up, but nothing was ever saved)
+            self.delete_old_logins()
+            return
+        n = 0 if logins is None else len(logins)     # (0: how many there are isn't known until they're opened)
+        them, theyre = ("it", "it's") if n == 1 else ("them", "they're")
+        box = ChoiceBox(self, book, "Your saved logins", "My Journal doesn't have a Passwords page any more, but the "
+                        f"{'login' if n == 1 else f'{n} logins' if n else 'logins'} you saved there "
+                        f"{'is' if n == 1 else 'are'} still in your journal. Once {theyre} deleted"
+                        f"{', here and on your other PCs' if st.place else ''}, there's no getting {them} back.",
+                        [("delete", f"Delete {them}"), ("save", "Save to a file first")], no="Not now")
+        box.focus_key = "no"                         # (you may be typing as it opens: Enter mustn't delete them)
+        if box.exec() == QDialog.DialogCode.Accepted and (box.choice == "delete" or self.save_old_logins(logins)):
+            self.delete_old_logins()
+
+    def save_old_logins(self, logins):
+        """Written out the way other password apps read them. True if they can be deleted now."""
+        if logins is None:
+            got = {}
+
+            def check(v):
+                got["logins"] = self.store.read_old_logins(v[0])
+                return "That password doesn't open them." if got["logins"] is None else None
+            if not PasswordBox.get(self, self.book, "Open your saved logins", "They're locked with the password you chose "
+                                   "for Passwords. Type that one.", ["the Passwords password"], check, yes="Open"):
+                return False
+            logins = got["logins"]
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        path, _ = QFileDialog.getSaveFileName(self.book, "Save your logins", os.path.join(folder, "my-journal-logins.csv"),
+                                              "Logins (*.csv)")
+        if not path:
+            return False
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        rows = [["name", "url", "username", "password", "note", "group"]]
+        for e in logins:
+            url = str(e.get("url") or "").strip()
+            rows.append([str(e.get("site") or ""), url if not url or "://" in url else "https://" + url] +
+                        [str(e.get(k) or "") for k in ("user", "password", "notes", "group")])
+        try:
+            with open(path, "w", encoding="utf-8", newline="", opener=lambda p, how: os.open(p, how, 0o600)) as f:
+                csv.writer(f).writerows(rows)
+            with open(path, encoding="utf-8", newline="") as f:
+                if list(csv.reader(f)) != rows:      # read it back before relying on it
+                    raise OSError("the file didn't come out right")
+        except OSError as err:
+            ConfirmBox.tell(self, self.book, "Couldn't save them", f"{err.strerror or err}")
+            return False
+        return ConfirmBox.ask(self, self.book, "Delete them from My Journal?", "Your logins are saved as:\n" +
+                              os.path.normpath(path).replace("\\", "\\\u200b") + "\n\nAnyone who opens that file can read your "
+                              "passwords, so delete it once your new password app has them.", yes="Delete them", no="Not now")
+
+    def delete_old_logins(self):
+        self.store.old_logins.clear()
+        for k in OLD_SETTINGS:
+            self.settings.pop(k, None)
+        self.save_now()
 
     def on_close(self):
         """Closing the book tucks it away: the app keeps running in the system tray."""
@@ -11131,12 +9065,9 @@ class App:
             self.tray.showMessage("My Journal is still running",
                                   "It's in the system tray. Click the icon to open your journal, or right-click "
                                   "it to show or hide your sticky notes or to quit.", self.icon, 6000)
-        self.close_maker()
         self.save_now()
         self.book.hide()
         self.book_locked = lock
-        if lock:
-            self.vault_lock()                        # Passwords lock when the journal does
 
     def minimize_book(self):
         if self.locks("minimize"):
@@ -11148,715 +9079,8 @@ class App:
         if self.tray is None and not self.book.isVisible() and not self.sticky:
             self.quit()
 
-    # -- your phone, over the home Wi-Fi
-    def phone_start(self):
-        self.phone_server = self.phone_udp = None
-        self.phone_pending = None            # a pairing under way: {"id", "key", "box"}
-        self.phone_heard = []                # messages already answered (each only once)
-        self.phone_listen()
-
-    def phone_info(self):
-        """This PC's side of the pairing (kept on this PC only): {"pc": its id, "list": [phones]}."""
-        info = self.settings.get("phones")
-        if not isinstance(info, dict) or not info.get("pc"):
-            info = {"pc": secrets.token_hex(8), "list": []}
-        return info
-
-    def phone_list(self):
-        info = self.settings.get("phones")
-        return list(info.get("list") or []) if isinstance(info, dict) else []
-
-    def phone_seen(self, ph):
-        when = ph.get("synced")
-        day = lambda d: f"{d:%B} {d.day}"
-        if not when:
-            try:
-                return "paired " + day(dt.date.fromisoformat(ph.get("paired") or "")) + ", not in step yet"
-            except ValueError:
-                return "paired, not in step yet"
-        try:
-            t = dt.datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone()
-        except ValueError:
-            return "synced"
-        today = dt.date.today()
-        on = "today" if t.date() == today else "yesterday" if t.date() == today - dt.timedelta(days=1) \
-            else day(t.date())
-        return f"last in step {on} at {t:%H:%M}"
-
-    def phone_listen(self):
-        """Listen on the home network only while there's a phone paired (or being paired)."""
-        want = QTcpServer is not None and bool(self.phone_list() or self.phone_pending)
-        if want and self.phone_server is None:
-            server = QTcpServer()
-            where = QHostAddress(os.environ["MYJOURNAL_PHONE_HOST"]) if os.environ.get("MYJOURNAL_PHONE_HOST") \
-                else QHostAddress(QHostAddress.SpecialAddress.AnyIPv4)       # (tests: this PC only)
-            for port in range(PhoneLink.PORT, PhoneLink.PORT + 10):
-                if server.listen(where, port):
-                    break
-            if not server.isListening():
-                return
-            server.newConnection.connect(self.phone_connected)
-            self.phone_server = server
-            udp = QUdpSocket()
-            if udp.bind(where, PhoneLink.PORT,
-                        QAbstractSocket.BindFlag.ShareAddress | QAbstractSocket.BindFlag.ReuseAddressHint):
-                udp.readyRead.connect(self.phone_where)
-                self.phone_udp = udp
-        elif not want and self.phone_server is not None:
-            self.phone_server.close()
-            self.phone_server.deleteLater()
-            self.phone_server = None
-            if self.phone_udp is not None:
-                self.phone_udp.close()
-                self.phone_udp.deleteLater()
-                self.phone_udp = None
-
-    def phone_where(self):
-        """A paired phone asking where this PC is now (its address changed): say which port."""
-        while self.phone_udp is not None and self.phone_udp.hasPendingDatagrams():
-            d = self.phone_udp.receiveDatagram(512)
-            ask = bytes(d.data())
-            info = self.phone_info()
-            if ask == b"MJ? " + info["pc"].encode() and self.phone_server is not None:
-                self.phone_udp.writeDatagram(b"MJ! " + info["pc"].encode() + b" " + str(self.phone_server.serverPort()).encode(),
-                                             d.senderAddress(), d.senderPort())
-
-    def phone_connected(self):
-        while self.phone_server is not None and self.phone_server.hasPendingConnections():
-            sock = self.phone_server.nextPendingConnection()
-            sock.setParent(self.phone_server)
-            buf = bytearray()
-            QTimer.singleShot(20000, sock, sock.abort)          # (a phone that goes quiet)
-
-            def readable(sock=sock, buf=buf):
-                buf += bytes(sock.readAll())
-                if len(buf) >= 4:
-                    n = int.from_bytes(buf[:4], "big")
-                    if n > 16 * 1024 * 1024:
-                        sock.abort()
-                    elif len(buf) >= 4 + n:
-                        sock.readyRead.disconnect()
-                        try:
-                            msg = json.loads(bytes(buf[4:4 + n]).decode("utf-8"))
-                        except ValueError:
-                            msg = {}
-                        QTimer.singleShot(0, lambda: self.phone_answer(sock, msg))
-            sock.readyRead.connect(readable)
-            sock.disconnected.connect(sock.deleteLater)
-            if sock.bytesAvailable():
-                readable()
-
-    def phone_answer(self, sock, msg):
-        reply = None
-        try:
-            phone = msg.get("phone") if isinstance(msg, dict) else None
-            ph = next((x for x in self.phone_list() if x.get("id") == phone), None)
-            pend = self.phone_pending if self.phone_pending and self.phone_pending["id"] == phone else None
-            secret = base64.b64decode(ph["key"]) if ph else pend["key"] if pend else None
-            if secret is None:
-                reply = {"phone": phone, "unknown": True}           # (forgotten, or never paired)
-            else:
-                req = PhoneLink.open(secret, phone, "ask", msg)
-                late = abs(time.time() * 1000 - float(req.get("t") or 0)) > 10 * 60 * 1000
-                if late or req.get("n") in self.phone_heard:
-                    out = {"ok": False, "why": "stale"}
-                else:
-                    self.phone_heard = (self.phone_heard + [req.get("n")])[-500:]
-                    out = self.phone_handle(phone, req, pend)
-                out["n"] = req.get("n")
-                import socket
-                out["pc_name"] = socket.gethostname()
-                out["theme"] = self.T.key                           # (so the phone wears the same theme)
-                reply = PhoneLink.seal(secret, phone, "answer", out)
-        except (BadPassword, ValueError, KeyError, TypeError, AttributeError, zlib.error):
-            reply = None
-        except Exception:
-            reply = None
-        try:
-            if reply is not None and sock.state() == QAbstractSocket.SocketState.ConnectedState:
-                data = json.dumps(reply).encode("utf-8")
-                sock.write(len(data).to_bytes(4, "big") + data)
-                sock.flush()
-            sock.disconnectFromHost()
-        except RuntimeError:
-            pass
-
-    def phone_handle(self, phone, req, pend):
-        op = req.get("op")
-        if op == "hello":
-            info = self.phone_info()
-            name = str(req.get("name") or "a phone")[:60]
-            if pend:
-                info["list"] = [x for x in info["list"] if x.get("id") != phone] + [
-                    {"id": phone, "name": name, "key": base64.b64encode(pend["key"]).decode(),
-                     "paired": dt.date.today().isoformat()}]
-                self.settings["phones"] = info
-                self.phone_pending = None
-                self.schedule_save()
-                box = pend.get("box")
-                if box is not None:
-                    QTimer.singleShot(0, lambda: box.paired(name))
-            return {"ok": True, "passwords": bool(self.store.vault)}
-        if op == "sync":
-            if pend:
-                return {"ok": False, "why": "unknown"}
-            out = self.phone_sync(req)
-            if out.get("ok"):
-                info = self.phone_info()
-                for x in info["list"]:
-                    if x.get("id") == phone:
-                        x["synced"] = login_stamp()
-                        x["name"] = str(req.get("name") or x.get("name") or "a phone")[:60]
-                self.settings["phones"] = info
-                self.schedule_save()
-                if self.book.mode == "settings":
-                    self.book.left.update()
-                    self.book.right.update()
-            return out
-        return {"ok": False, "why": "op"}
-
-    def phone_sync(self, req):
-        """A phone's logins and this PC's, put together: kept here, and sent back for the phone to keep."""
-        st = self.store
-        if not st.vault:
-            return {"ok": False, "why": "none"}                 # Passwords aren't set up yet
-        raw = base64.b64decode(st.vault)
-        head = Vault.backup_info(raw)
-        key = self.vault["key"] if self.vault is not None else base64.b64decode(st.vault_key) if st.vault_key else None
-        if key is None:
-            return {"ok": False, "why": "open"}                 # (an older journal: open Passwords once first)
-        try:
-            mine = self.vault["entries"] if self.vault is not None else Vault.open_with_key(raw, key)
-        except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-            return {"ok": False, "why": "open"}
-        theirs = []
-        if req.get("vault"):
-            try:
-                theirs = Vault.open_with_key(base64.b64decode(req["vault"]), key)
-            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-                # sealed with your journal's old password: the phone asks for the new one, then tries again
-                return {"ok": False, "why": "password", "vault": st.vault}
-            if not isinstance(theirs, list):
-                theirs = []
-        gone = merge_gone(st.vault_gone, req.get("gone") if isinstance(req.get("gone"), dict) else {})
-        merged = merge_logins(mine, theirs, gone)
-        canon = lambda es: json.dumps(sorted(es, key=lambda e: e["id"]), sort_keys=True, ensure_ascii=False)
-        if canon(merged) != canon(mine) or gone != st.vault_gone:
-            st.vault_gone = gone
-            self.phone_take(merged, key, head)
-        return {"ok": True, "vault": st.vault, "gone": st.vault_gone}
-
-    def phone_take(self, merged, key, head):
-        """Keep what came from the phone: in the open Passwords if they're open (the same logins, changed in
-        place), else sealed straight into the journal."""
-        if self.vault is not None:
-            entries = self.vault["entries"]
-            new = {e["id"]: e for e in merged}
-            keep = []
-            for e in entries:
-                n = new.pop(e["id"], None)
-                if n is None:
-                    continue                                    # deleted on the phone
-                if n is not e:
-                    e.clear()
-                    e.update(n)
-                keep.append(e)
-            keep += list(new.values())
-            entries[:] = keep
-            if self.book.vault_sel and not any(e["id"] == self.book.vault_sel for e in entries):
-                self.book.vault_sel = None
-            self.vault_save()
-            if self.book.mode == "passwords":
-                left = self.book.left.content
-                if isinstance(left, PasswordListContent):
-                    left.rebuild()
-                self.book.left.update()
-                right = self.book.right.content
-                if not (isinstance(right, PasswordDetailContent) and right.dirty()):
-                    self.book.right.set_content(self.book.content_for(self.book.right))
-        else:
-            self.store.vault = base64.b64encode(Vault.seal(merged, key, base64.b64decode(head["salt"]))).decode()
-            self.store.vault_sites = sorted({Autofill.tag(Autofill.base(h)) for e in merged for h in Autofill.login_hosts(e)})
-            self.schedule_save()
-
-    PHONE_APP = "https://github.com/morganbanet/my-journal/releases/latest/download/my-journal-phone.apk"
-
-    def get_phone_app(self):
-        """A QR code to download the phone app from the journal's latest release."""
-        if self.asking or QApplication.activeModalWidget():
-            return
-        QrBox(self, self.book, "Get the phone app",
-              "Scan this with your phone's camera to download My Journal for Android (it needs Android 11 or "
-              "later). Open the download to install it: the first time, Android asks you to allow installing apps "
-              "from your browser. Then choose pair a phone.", self.PHONE_APP).exec()
-
-    def pair_phone(self):
-        if self.asking or QApplication.activeModalWidget():
-            return
-        if QTcpServer is None:
-            return
-        info = self.phone_info()
-        if not self.settings.get("phones"):
-            self.settings["phones"] = info
-            self.schedule_save()
-        self.phone_pending = {"id": secrets.token_hex(8), "key": secrets.token_bytes(32), "box": None}
-        self.phone_listen()
-        if self.phone_server is None:
-            self.phone_pending = None
-            ConfirmBox.tell(self, self.book, "Can't pair a phone", "Something else on this PC is using the "
-                            "network port My Journal needs. Try again after restarting your PC.")
-            return
-        text = PhoneLink.pair_text(info["pc"], self.phone_pending["id"], self.phone_pending["key"],
-                                   self.phone_server.serverPort(), PhoneLink.addresses())
-        box = PairBox(self, self.book, text)
-        self.phone_pending["box"] = box
-        self.asking = True
-        try:
-            box.exec()
-        finally:
-            self.asking = False
-            self.phone_pending = None
-            self.phone_listen()
-        if box.paired_name:
-            ConfirmBox.tell(self, self.book, "Phone paired", f"{box.paired_name} keeps a copy of your logins now, "
-                            "and it and this journal keep each other up to date whenever it's on the same Wi-Fi "
-                            "as this PC (with My Journal running).")
-        if self.book.mode == "settings":
-            self.book.render_spread()
-
-    def forget_phone(self):
-        phones = self.phone_list()
-        if not phones or self.asking or QApplication.activeModalWidget():
-            return
-        if len(phones) == 1:
-            ph = phones[0]
-            if not ConfirmBox.ask(self, self.book, "Forget this phone?", f"{ph.get('name') or 'Your phone'} won't be "
-                                  "kept up to date any more, and can't change your logins here. (It keeps the copy "
-                                  "it has: remove the app there to delete it.)", yes="Forget it", no="Keep it"):
-                return
-        else:
-            box = ChoiceBox(self, self.book, "Forget which phone?", "It won't be kept up to date any more.",
-                            [(ph["id"], ph.get("name") or "a phone") for ph in phones], "Cancel")
-            box.exec()
-            ph = next((p for p in phones if p["id"] == box.choice), None)
-            if ph is None:
-                return
-        info = self.phone_info()
-        info["list"] = [x for x in info["list"] if x.get("id") != ph.get("id")]
-        self.settings["phones"] = info
-        self.schedule_save()
-        self.phone_listen()
-        if self.book.mode == "settings":
-            self.book.render_spread()
-
-    # -- filling logins in the browser
-    AUTOFILL_RELOCK_MS = 5 * 60 * 1000
-
-    def autofill_start(self):
-        self.autofill_server = None
-        self.autofill_relock = QTimer()      # unlocked from the browser with the book closed: lock again soon
-        self.autofill_relock.setSingleShot(True)
-        self.autofill_relock.setInterval(self.AUTOFILL_RELOCK_MS)
-        self.autofill_relock.timeout.connect(self.autofill_lock_again)
-        self.autofill_busy = False
-        self.autofill_ok = None              # a fill already approved by typing the password
-        self.menu_passes = {}                # the extension's menu, unlocked until the browser closes: {hash: key}
-        if not QLocalServer:
-            return
-        Autofill.register(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)), "autofill"))
-        server = QLocalServer()
-        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)   # only this Windows user
-        if not IS_WIN:
-            QLocalServer.removeServer(Autofill.pipe_name())     # (only one copy runs: any socket there is a leftover)
-        if server.listen(Autofill.pipe_name()):
-            server.newConnection.connect(self.autofill_connected)
-            self.autofill_server = server
-
-    def autofill_connected(self):
-        while self.autofill_server.hasPendingConnections():
-            sock = self.autofill_server.nextPendingConnection()
-            sock.setParent(self.autofill_server)
-            buf = bytearray()
-
-            def readable(sock=sock, buf=buf):
-                buf += bytes(sock.readAll())
-                if b"\n" in buf:
-                    sock.readyRead.disconnect()
-                    try:
-                        req = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
-                    except ValueError:
-                        req = {}
-                    QTimer.singleShot(0, lambda: self.autofill_answer(sock, req))   # not inside Qt's socket code
-                elif len(buf) > 65536:
-                    sock.abort()
-            sock.readyRead.connect(readable)
-            sock.disconnected.connect(sock.deleteLater)
-            if sock.bytesAvailable():
-                readable()
-
-    def autofill_theme(self):
-        """The colours and fonts of the journal's pop-up boxes in the current theme, for the browser."""
-        T = self.T
-        c = note_tint(T, NOTE_COLORS["Cream"])
-        hx = lambda q: QColor(q).name()
-        seed = sum(map(ord, "confirm"))                        # the same tape the app's boxes wear
-        tape = QColor(T.tabs[seed % 3])
-        return {"kind": "rustic" if T.torn else "cafe" if T.cafe else "classic",
-                "paper": hx(c), "top": hx(shade(c, 1.05)), "bottom": hx(shade(c, .95)),
-                "border": hx(shade(c, .62 if T.cafe else .7)),
-                "light": hx(T.paper_light), "dark": hx(mix(c, T.aged, .14)), "edge": hx(mix(c, T.aged, .28)),
-                "line": hx(T.page_line), "ink": hx(T.ink), "pencil": hx(T.pencil), "red": hx(T.red),
-                "red_hot": hx(shade(T.red, .88)), "red_edge": hx(shade(T.red, .7)), "paper_light": hx(T.paper_light),
-                "on": hx(T.tabs[1]), "select": hx(T.select),
-                "brass_hi": hx(shade(T.brass, 1.6)), "brass": hx(shade(T.brass, 1.05)), "brass_lo": hx(shade(T.brass, .6)),
-                "brass_edge": hx(shade(T.brass, .5)), "clip_dark": hx(shade(T.brass, .7)), "clip_light": hx(shade(T.brass, 1.25)),
-                "tape": hx(mix(tape, QColor("#ffffff"), .35)), "tape_line": hx(shade(tape, .8)), "dots": seed % 2 == 0,
-                "head": self.fonts.head(T).family(), "head_bold": bool(T.cafe)}
-
-    def autofill_answer(self, sock, req):
-        try:
-            reply = self.autofill_reply(req if isinstance(req, dict) else {})
-        except Exception:
-            reply = {"error": "failed"}
-        try:
-            reply["theme"] = self.autofill_theme()
-            reply["pin"] = self.pin                  # (so it asks for "your PIN", not "your password")
-        except Exception:
-            pass
-        try:
-            if sock.state() == QLocalSocket.LocalSocketState.ConnectedState:
-                sock.write(json.dumps(reply).encode("utf-8") + b"\n")
-                sock.flush()
-                sock.disconnectFromServer()
-        except RuntimeError:
-            pass                              # the browser gave up waiting
-
-    def autofill_matches(self, host):
-        return [{"id": e["id"], "site": e.get("site", ""), "user": e.get("user", "")}
-                for e in sorted(self.vault["entries"], key=lambda e: (e.get("site") or "").lower())
-                if Autofill.fits(e, host) and (e.get("password") or e.get("user"))]
-
-    def autofill_settings(self):
-        return {"ask": bool(self.settings.get("autofill_ask")), "locked": self.vault is None,
-                "has_logins": bool(self.store.vault)}
-
-    def autofill_set_ask(self, on):
-        """Ask for the journal's password before every fill. Turning it off needs the password."""
-        if on:
-            self.settings["autofill_ask"] = True
-        elif self.settings.get("autofill_ask"):
-            if self.autofill_busy or self.asking:
-                return self.autofill_settings()
-            if self.journal_pw():
-                self.autofill_busy = True
-                try:
-                    ok = self.ask_secret(self.book, "Stop asking before every fill?",
-                                         "Logins will be filled in without asking while Passwords is unlocked. "
-                                         "Type {it} to turn this off.", self.is_journal_pw_or_not, yes="Turn off")
-                finally:
-                    self.autofill_busy = False
-                if not ok:
-                    return self.autofill_settings()
-            self.settings["autofill_ask"] = False
-        self.schedule_save()
-        return self.autofill_settings()
-
-    def autofill_may(self, login, host, first_step=False, copying=False):
-        """With "ask before every fill" on: the journal's password, once per fill (or copy). Unlocking from the
-        browser counts for the fill right after it, and a fill on a username page counts for its password page."""
-        if not self.settings.get("autofill_ask"):
-            return True
-        ok, now = self.autofill_ok, time.monotonic()
-        self.autofill_ok = None
-        if not copying and ok and now < ok["until"] and ok["id"] in (None, login["id"]):
-            if first_step:
-                self.autofill_ok = {"until": now + 120, "id": login["id"]}
-            return True
-        if self.autofill_busy or self.asking:
-            return False
-        site = (login.get("site") or "").strip() or Autofill.base(host)
-        who = f" ({login['user']})" if login.get("user") else ""
-        self.autofill_busy = True
-        try:
-            if copying:
-                title, text, yes = "Copy this password?", f"My Journal will copy your password for {site}{who}.", "Copy it"
-            else:
-                title, text, yes = "Fill in your login?", f"My Journal will fill in your login for {site}{who}.", "Fill it in"
-            ok = self.ask_secret(self.book, title, text + " Type {it}.", self.is_journal_pw_or_not, yes=yes)
-        finally:
-            self.autofill_busy = False
-        if ok and first_step:
-            self.autofill_ok = {"until": time.monotonic() + 120, "id": login["id"]}
-        return bool(ok)
-
-    def autofill_unlock(self, why):
-        """Unlock Passwords for the browser. With the book closed, they lock again 5 minutes after the last use."""
-        if self.vault is not None or self.vault_open():
-            return True
-        if self.autofill_busy or self.asking:
-            return False
-        self.autofill_busy = True
-        try:
-            if not self.vault_unlock(why=why):
-                return False
-        finally:
-            self.autofill_busy = False
-        self.autofill_ok = {"until": time.monotonic() + 60, "id": None}
-        if not self.book.isVisible():
-            self.autofill_relock.start()
-        return True
-
-    def menu_pass_open(self, token):
-        """The menu was unlocked earlier this browser session: open Passwords with the key kept for it.
-        False if there's no such pass (My Journal restarted, the menu was locked, or the password changed)."""
-        h = hashlib.sha256(str(token or "").encode()).hexdigest()
-        kept = self.menu_passes.get(h) if token else None
-        if not kept:
-            return False
-        if self.vault is None:
-            raw = base64.b64decode(self.store.vault or "")
-            try:
-                entries = Vault.open_with_key(raw, kept["key"])
-            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-                self.menu_passes.pop(h, None)         # locked with another password now
-                return False
-            self.vault = {"key": kept["key"], "salt": base64.b64decode(Vault.backup_info(raw)["salt"]), "entries": entries}
-            if not self.book.isVisible():
-                self.autofill_relock.start()
-            if self.book.mode == "passwords":
-                self.book.render_spread()
-        elif self.autofill_relock.isActive():
-            self.autofill_relock.start()
-        return True
-
-    def autofill_open_with(self, password):
-        """Your journal's password (or PIN), typed in the extension's menu: right? Then Passwords open too, if locked.
-        None if the logins are still on a separate password from an earlier version (open them in the app). Too many
-        wrong PINs: how long there is to wait, in words."""
-        why = self.is_it(password)
-        if why is not None:
-            return why if why is False else WrongPins.says(why) if isinstance(why, int) else False
-        if self.vault is None:
-            raw = base64.b64decode(self.store.vault)
-            try:
-                key = Vault.key_for(raw, password)
-                entries = Vault.open_with_key(raw, key)
-            except (BadPassword, ValueError, KeyError, TypeError, zlib.error):
-                return None
-            self.vault = {"key": key, "salt": base64.b64decode(Vault.backup_info(raw)["salt"]), "entries": entries}
-            if not self.book.isVisible():
-                self.autofill_relock.start()
-            if self.book.mode == "passwords":
-                self.book.render_spread()
-        return True
-
-    def autofill_list(self, url):
-        """Every login (no passwords), for the extension's menu, marking those that fit the tab it's on."""
-        if self.vault is None:
-            return {"locked": True, "has_logins": bool(self.store.vault), "ask": bool(self.settings.get("autofill_ask"))}
-        if self.autofill_relock.isActive():
-            self.autofill_relock.start()
-        host = Autofill.host_of(url) if url.lower().startswith(("https://", "http://")) else ""
-        out = []
-        for e in sorted(self.vault["entries"], key=lambda e: ((e.get("site") or "").lower(), (e.get("user") or "").lower())):
-            link = (e.get("url") or "").strip()
-            if link and "://" not in link:
-                link = "https://" + link
-            if not link.lower().startswith(("https://", "http://")):
-                link = ""
-            out.append({"id": e["id"], "site": e.get("site", ""), "user": e.get("user", ""), "url": link,
-                        "fits": bool(host) and Autofill.fits(e, host)})
-        return {"logins": out, "ask": bool(self.settings.get("autofill_ask"))}
-
-    def autofill_reply(self, req):
-        kind, url = req.get("type"), str(req.get("url") or "")
-        if kind == "copy-new":               # one from the extension's password maker: copied like any password,
-                                             # gone from the clipboard in 30 s
-            pw = str(req.get("password") or "")[:400]
-            self.copy_secret(pw, "Password", tip=False)
-            return {"copied": bool(pw)}
-        if kind == "settings":
-            return self.autofill_settings()
-        if kind == "set-ask":
-            return self.autofill_set_ask(bool(req.get("on")))
-        if kind == "list":                   # the extension's menu: your journal's password, once a browser session
-            if not self.store.vault:
-                return {"logins": [], "ask": bool(self.settings.get("autofill_ask"))}
-            password = str(req.get("password") or "")
-            if not password:
-                if self.menu_pass_open(req.get("pass")):
-                    return self.autofill_list(url)
-                return {"need_password": True}
-            opened = self.autofill_open_with(password)
-            if opened is None:
-                return {"error": "older"}
-            if isinstance(opened, str):
-                return {"need_password": True, "wrong": True, "wait": opened}
-            if not opened:
-                return {"need_password": True, "wrong": True}
-            token = secrets.token_urlsafe(32)        # the browser keeps this in memory until it closes
-            self.menu_passes[hashlib.sha256(token.encode()).hexdigest()] = {"key": self.vault["key"], "salt": self.vault["salt"]}
-            return dict(self.autofill_list(url), **{"pass": token})
-        if kind == "menu-open":
-            return {"ok": self.menu_pass_open(req.get("pass"))}
-        if kind == "menu-lock":
-            self.menu_passes.pop(hashlib.sha256(str(req.get("pass") or "").encode()).hexdigest(), None)
-            return {"ok": True}
-        if kind == "copy":
-            if self.vault is None and not self.menu_pass_open(req.get("pass")):
-                return {"locked": True}
-            login = next((e for e in self.vault["entries"] if e.get("id") == req.get("id")), None)
-            if not login:
-                return {}
-            if req.get("what") == "user":
-                self.copy_secret(login.get("user", ""), "Username", tip=False)
-                return {"copied": "user"}
-            if not self.autofill_may(login, "", copying=True):
-                return {"error": "cancelled"}
-            self.copy_secret(login.get("password", ""), "Password", tip=False)
-            return {"copied": "password"}
-        host = Autofill.host_of(url)
-        if not host or not url.lower().startswith(("https://", "http://")):
-            return {"logins": []}
-        if kind in ("check", "save", "never"):
-            names = req.get("names") if isinstance(req.get("names"), list) else []
-            return self.autofill_saving(kind, url, host, str(req.get("user") or ""), str(req.get("password") or ""), names)
-        if not self.store.vault:
-            return {"logins": []}
-        if kind == "query":
-            if self.vault is None:
-                return {"locked": True} if Autofill.tag(Autofill.base(host)) in self.store.vault_sites else {"logins": []}
-            return {"logins": self.autofill_matches(host), "ask": bool(self.settings.get("autofill_ask"))}
-        if kind == "unlock":
-            if not self.autofill_unlock(f"To fill in your login on {host}."):
-                return {"logins": []}
-            return {"logins": self.autofill_matches(host), "ask": bool(self.settings.get("autofill_ask"))}
-        if kind == "fill":
-            if self.vault is None:
-                return {"locked": True}
-            login = next((e for e in self.vault["entries"] if e.get("id") == req.get("id")), None)
-            if not login or not Autofill.fits(login, host):
-                return {"logins": []}
-            local = host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".localhost")
-            if not url.lower().startswith("https://") and not local:
-                return {"error": "insecure"}
-            if not self.autofill_may(login, host, first_step=bool(req.get("first_step"))):
-                return {"error": "cancelled"}
-            if self.autofill_relock.isActive():
-                self.autofill_relock.start()
-            return {"user": login.get("user", ""), "password": login.get("password", "")}
-        return {"error": "unknown"}
-
-    def autofill_same_user(self, host, user, password=None):
-        """The saved login for this site and username. Failing that, one saved without a username but
-        with this password: signing in again fills its username in, instead of making a second one. And a
-        sign-in with no username (a "verify it's you" page asks only for the password) is the saved login
-        with that password."""
-        fits = [e for e in self.vault["entries"] if Autofill.fits(e, host)]
-        same = next((e for e in fits if (e.get("user") or "").strip().casefold() == user.strip().casefold()), None)
-        if same is None and user.strip() and password:
-            same = next((e for e in fits if not (e.get("user") or "").strip() and e.get("password") == password), None)
-        if same is None and not user.strip() and password:
-            same = next((e for e in fits if e.get("password") == password), None)
-        return same
-
-    def autofill_saving(self, kind, url, host, user, password, names=()):
-        """A sign-in the browser just sent: is it new? Save it (or its new password), or never ask for this site."""
-        site = Autofill.base(host)
-        name = Autofill.page_name(host, names) or Autofill.site_name(host).replace("-", " ")
-        name = name.lower()                     # (named like the rest: "google", "open university")
-        never = self.settings.setdefault("autofill_never", [])
-        if kind == "never":
-            if Autofill.tag(site) not in never:
-                never.append(Autofill.tag(site))
-                self.schedule_save()
-            return {"ok": True}
-        if not password or Autofill.tag(site) in never:
-            return {}
-        if kind == "check":
-            if self.vault is None:             # locked: going by the site alone (one there? then it's saved)
-                if self.store.vault and Autofill.tag(site) in self.store.vault_sites:
-                    return {}
-                return {"offer": "save", "site": name}
-            e = self.autofill_same_user(host, user, password)
-            if e is None:
-                return {"offer": "save", "site": name}
-            if e.get("password") == password and (e.get("user") or "").strip():
-                return {}
-            return {"offer": "update", "site": e.get("site") or name}
-        # save
-        if not self.autofill_unlock(f"To save your login for {name} in My Journal."):
-            return {}
-        from urllib.parse import urlsplit
-        parts = urlsplit(url)
-        e = self.autofill_same_user(host, user, password)
-        updated = e is not None
-        if e is None:
-            e = {"id": new_id(), "site": name, "user": user, "password": password,
-                 "url": f"{parts.scheme}://{parts.netloc}", "notes": ""}
-            self.vault["entries"].append(e)
-        elif e.get("password") == password and (e.get("user") or "").strip():
-            return {"saved": True, "updated": False}
-        old = {} if not updated else dict(e)
-        if user.strip() and not (e.get("user") or "").strip():
-            e["user"] = user
-        e["password"] = password
-        e["changed"] = dt.date.today().isoformat()
-        stamp_login(e, old)
-        e["edited"] = login_stamp()
-        self.vault_save()
-        self.save_now()
-        if self.book.mode == "passwords":
-            self.book.render_spread()
-        return {"saved": True, "updated": updated}
-
-    def autofill_lock_again(self):
-        if not self.book.isVisible() and self.book_locked:   # (opened for the browser while the journal's locked)
-            self.vault_lock()
-
-    def autofill_setup(self):
-        """Add the extension to a browser: pick one of the browsers on this computer, and My Journal opens
-        it at the right page with what to pick already copied, so it's a click or two there."""
-        title = "Fill logins in your browser"
-        found = Autofill.browsers()
-        if not found:
-            ConfirmBox.tell(self, self.book, title,
-                            "My Journal can fill logins in Chrome, Edge, Brave, Vivaldi, Chromium and Firefox, "
-                            "but none of them is installed here.", ok="Close")
-            return
-        box = ChoiceBox(self, self.book, title, "Which browser should My Journal fill your logins in?",
-                        [(key, name) for key, name, _, _ in found])
-        if box.exec() != QDialog.DialogCode.Accepted or not box.choice:
-            return
-        key, name, page, exe = next(b for b in found if b[0] == box.choice)
-        if key == "firefox":
-            try:
-                path = Autofill.firefox_package(os.path.join(os.path.dirname(os.path.abspath(DATA_PATH)), "autofill"))
-            except OSError:
-                ConfirmBox.tell(self, self.book, title, "My Journal couldn't make the extension for Firefox.", ok="Close")
-                return
-            steps = ("Firefox only keeps extensions that Mozilla has checked, so My Journal's is added for as "
-                     "long as Firefox stays open:\n"
-                     "1. On the page that opens, click Load Temporary Add-on.\n"
-                     "2. Paste into the file name box (the file is copied for you) and press Enter.\n"
-                     "After Firefox restarts, come back here to add it again.")
-        else:
-            path = Autofill.extension_dir()
-            steps = (f"Add My Journal to {name} once:\n"
-                     "1. On the page that opens, turn on Developer mode"
-                     + (" (on the left)" if key == "edge" else " (top right)") + ".\n"
-                     "2. Click Load unpacked.\n"
-                     "3. Paste into the folder box (the folder is copied for you) and choose Select Folder.\n"
-                     f"After that, signing in to a site you've a login for, My Journal offers to fill it in.")
-        if ConfirmBox.ask(self, self.book, f"My Journal in {name}", steps, yes=f"Open {name}", no="Close"):
-            QApplication.clipboard().setText(path)
-            if not QProcess.startDetached(exe, [page]):
-                ConfirmBox.tell(self, self.book, title, f"My Journal couldn't open {name}. Open it yourself, and "
-                                f"go to {page} there.", ok="Close")
-
     def quit(self):
         self.save_now()
-        self.clear_copied()
         self.quitting = True        # windows close for good now, instead of tucking away
         if self.tray:
             self.tray.hide()
